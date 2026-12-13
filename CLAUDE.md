@@ -3,8 +3,8 @@
 ## Versioning (owner's rule)
 
 Every commit bumps the version by one step, in `mobile/version.json` (the single source; app.config,
-the APK name and the `v<label>` pre-release read it), mirrored in `mobile/package.json` and
-`backend/package.json`:
+the APK name and the `v<label>` pre-release read it), mirrored in `mobile/package.json`,
+`backend/package.json` and `desktop/Cargo.toml` (plain `version`, no `-beta`):
 
 - `version` goes up one patch per commit; after `.9` it rolls to the next minor
   (1.2.8 → 1.2.9 → 1.3.0).

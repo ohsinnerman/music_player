@@ -20,8 +20,9 @@ living artwork and spring physics.
 |---|---|
 | **`mobile/`** | Expo SDK 58 · React Native 0.88 (New Architecture) · Expo Router · Reanimated 4 · Gesture Handler 3 · Skia · expo-audio (ExoPlayer) · expo-file-system · TanStack Query · Zustand · own tag reader + a small Kotlin module for the audio route |
 | **`backend/`** | Node 22 · Express 5 · TypeScript · Zod · Argon2id · JOSE JWTs · MongoDB (or in-memory) · Groq (optional AI identification) · Vitest |
+| **`desktop/`** | **Aura for Windows** in Rust — rust-glass (wgpu Liquid Glass) UI, Symphonia + WASAPI audio, same backend ([docs/DESKTOP.md](docs/DESKTOP.md)) |
 | **`docs/`** | Everything: setup, architecture, API, security, design system, your own music & AI lyrics, audio quality, building the APK |
-| **`.github/workflows/`** | Builds a signed release **APK** on every push, runs backend tests |
+| **`.github/workflows/`** | Builds a signed release **APK** and the Windows **.exe** on every push, runs backend tests |
 
 ## Highlights
 
@@ -48,6 +49,15 @@ living artwork and spring physics.
 
 You can also change the server inside the app at any time: **Settings → Server**.
 Full details, local builds and signing: [docs/BUILD_APK.md](docs/BUILD_APK.md).
+
+## Aura for Windows
+
+A native Rust app with real Liquid Glass, talking to the same server: home, search, albums, artists,
+playlists, your own music folders, synced lyrics, queue and the dot visualizer (it can follow anything
+your PC plays). Download `aura-desktop-….exe` from the newest `v…` pre-release — see
+[docs/DESKTOP.md](docs/DESKTOP.md).
+
+![Aura for Windows](docs/screenshots/desktop-home.jpg)
 
 ## Run it locally (5 minutes)
 
@@ -76,6 +86,7 @@ See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 - [Audio quality & signal path](docs/AUDIO_QUALITY.md)
 - [Sound: EQ, ReplayGain, 24-bit, bit-perfect USB](docs/SOUND.md)
 - [iOS build](docs/IOS.md)
+- [Aura for Windows (Rust desktop app)](docs/DESKTOP.md)
 - [Play on TVs, speakers & receivers (DLNA, Google Cast, MusicCast)](docs/DLNA.md)
 - [Music providers / plugging in your own catalogue](docs/PROVIDERS.md)
 - [Deployment](docs/DEPLOYMENT.md)

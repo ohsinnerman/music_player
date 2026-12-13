@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.8-beta — 2026-12-14
+
+- **Aura for Windows** (`desktop/`, Rust): a native PC app on the same backend, built by GitHub
+  Actions into a single `aura-desktop-<version>.exe` on the release. Real **Liquid Glass** UI with
+  rust-glass (GPU refraction, blur, springs): glass sidebar, player bar, menus and dialogs over a
+  blurred wash of the current cover.
+- Home, Search (with matches from your PC first), Album, Artist, Playlist, Genre, Library, Liked
+  Songs, Recently played, your playlists, **On this PC** (music folders, drag & drop) and Settings.
+- Player: queue, shuffle, repeat, radio, play next / add to queue, seek and volume; Windows media
+  keys and the media flyout; Now playing with **synced lyrics** (click to seek), the **queue**, and the
+  braille-dot **visualizer** ported from the phone — optionally following everything the PC plays via
+  WASAPI loopback.
+- Audio: Symphonia decoding (FLAC, ALAC, WAV, AIFF, MP3, AAC, Vorbis), 32-bit float WASAPI
+  output, rubato resampling, streaming with seeking; follows the default output device.
+
 ## 1.2.7-beta — 2026-12-14
 
 - **Visualizer** in the player (waveform button next to Lyrics): a "currents" scene after the
