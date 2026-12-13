@@ -45,9 +45,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     },
     // Security: keep tokens out of cloud/adb backups.
     allowBackup: false,
-    // We never record audio or need location/contacts; strip anything a library might add.
+    // No location/contacts; strip anything a library might add. (RECORD_AUDIO is allowed only for the
+    // visualizer's optional "phone output" mode — Android's Visualizer needs it; nothing is recorded.)
     blockedPermissions: [
-      'android.permission.RECORD_AUDIO',
       'android.permission.ACCESS_FINE_LOCATION',
       'android.permission.ACCESS_COARSE_LOCATION',
       'android.permission.READ_CONTACTS',
@@ -56,7 +56,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       'android.permission.WRITE_EXTERNAL_STORAGE',
     ],
     // Android 13+: lets the media notification (lock-screen controls) appear.
-    permissions: ['android.permission.POST_NOTIFICATIONS'],
+    permissions: ['android.permission.POST_NOTIFICATIONS', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'],
     // Edge-to-edge: the window isn't resized; screens/sheets lift themselves above the IME.
     softwareKeyboardLayoutMode: 'resize',
   },

@@ -192,9 +192,11 @@ private class AuraAudioSink(private val sink: AudioSink, private val context: Co
   override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
     if (!active) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
     if (pending == null || pendingSource !== buffer) {
-      pending = convert(buffer)
+      pending = convert(buffer, presentationTimeUs)
       pendingSource = buffer
     }
+    // Where the speaker is right now (media time): lets the visualizer match what you hear.
+    Viz.playhead(super.getCurrentPositionUs(false))
     val done = super.handleBuffer(pending!!, presentationTimeUs, encodedAccessUnitCount)
     if (done) {
       pending = null
@@ -203,7 +205,7 @@ private class AuraAudioSink(private val sink: AudioSink, private val context: Co
     return done
   }
 
-  private fun convert(buffer: ByteBuffer): ByteBuffer {
+  private fun convert(buffer: ByteBuffer, ptsUs: Long): ByteBuffer {
     val cfg = AuraDsp.effective()
     val key = Triple(cfg, rg, AuraDsp.bitPerfect)
     if (key != lastKey) {
@@ -234,6 +236,7 @@ private class AuraAudioSink(private val sink: AudioSink, private val context: Co
     val (db, _) = replayGainDb(cfg, rg)
     val gain = dbToGain(db + if (cfg.eqEnabled) cfg.eqPreampDb else 0.0)
     proc.process(data, frames, gain)
+    Viz.feed(data, frames, ch, rate, ptsUs)
 
     val bytes = frames * ch * 4
     if (out.capacity() < bytes) out = ByteBuffer.allocateDirect(bytes * 2).order(ByteOrder.nativeOrder())
@@ -247,6 +250,7 @@ private class AuraAudioSink(private val sink: AudioSink, private val context: Co
     pending = null
     pendingSource = null
     proc.reset()
+    Viz.flush()
     super.flush()
   }
 
@@ -254,6 +258,7 @@ private class AuraAudioSink(private val sink: AudioSink, private val context: Co
     pending = null
     pendingSource = null
     proc.reset()
+    Viz.flush()
     super.reset()
   }
 

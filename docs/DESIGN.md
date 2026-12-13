@@ -112,6 +112,16 @@ reserved for Hi-Res. See [AUDIO_QUALITY.md](AUDIO_QUALITY.md).
 **On this phone** — blue-gradient collection art (the one non-artwork colour block, so device music is
 recognisable at a glance), add-files / add-folder / find-lyrics actions, a progress card during import.
 
+**Visualizer** (player → waveform button; `components/player/viz/`) — after the "ascii.in.motion"
+reels: a field of glossy lines lit from the left parting around a banded chrome ball, one hot line
+running into it and a warm trail out behind, all drawn as braille-style dots (2 × 4 per cell, 4 × 4
+ordered dither) by one SkSL runtime shader on the GPU. The sound drives it: bass swells the ball and
+pushes the lines, a bass "kick" sends a ripple out, mids make each line wiggle, highs stir the trail,
+and the spectrum (bass left → treble right) lifts the lines it passes under. Colours come from the
+cover (`viz/colors.ts`: field in the cover's most vivid hue, ember → gold line and trail, ice blue on
+warm covers, steel blue on grey ones). Header and controls sit on dark gradients over it. A mono
+readout says where the sound comes from (`aura output` / `phone output`) with the **phone** switch.
+
 **Scrubber** — no thumb; the bar thickens 5→10 dp while dragged, labels follow the finger, seeking
 happens on release.
 

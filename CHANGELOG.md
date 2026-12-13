@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.7-beta — 2026-12-14
+
+- **Visualizer** in the player (waveform button next to Lyrics): a "currents" scene after the
+  ascii.in.motion reels — glossy lines parting around a chrome ball, a hot line in and a warm trail
+  out, drawn as braille-style dots on the GPU and driven by the music (bass, kick, mids, highs and
+  the spectrum). Colours from the cover.
+- **Sound source, no song recognition:** Aura's own output, read at the speaker's playout position so
+  it's in sync; or, with **phone** switched on, Android's output-mix visualizer, which follows other
+  apps such as Apple Music or Spotify (asks for the microphone-class permission once; nothing is
+  recorded).
+- **Smoother chrome:** no shadows under floating surfaces in dark mode (invisible on black, but
+  Android redrew them on every animation frame — mini player morph, sheets); the living artwork
+  pauses while the visualizer covers it; the dock's ember highlight has a lighter edge.
+
 ## 1.2.6-beta — 2026-11-12
 
 Liquid glass removed; solid, animated dark chrome instead.

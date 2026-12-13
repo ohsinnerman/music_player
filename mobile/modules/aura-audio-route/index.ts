@@ -72,6 +72,8 @@ interface NativeModule {
   getOutputInfo(): OutputInfo;
   setSoundConfig?(json: string): void;
   getDspState?(): DspState;
+  vizFrame?(): number[] | Float32Array;
+  vizSystem?(enable: boolean): string;
   displayNames(uris: string[]): Promise<(string | null)[]>;
   addListener(event: 'onRouteChange', fn: (info: OutputInfo) => void): EventSubscription;
 }
@@ -137,3 +139,25 @@ export function getDspState(): DspState {
 
 /** Fake-lossless check (Android). Null where unsupported. */
 export const analyzeSpectrum = native?.analyzeSpectrum ? (uri: string) => native.analyzeSpectrum!(uri) : null;
+
+/** Visualizer frame layout: [source, level, bass, mid, high, kick, ...bands]. */
+export const VIZ_BANDS = 24;
+export const vizAvailable = !!native?.vizFrame;
+
+/** One analysis frame, or null where there's no native analyzer (iOS, web, old build). */
+export function vizFrame(): ArrayLike<number> | null {
+  try {
+    return native?.vizFrame?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Turn the phone-output listener on/off: "on", "off", or "unsupported: …". */
+export function vizSystem(enable: boolean): string {
+  try {
+    return native?.vizSystem?.(enable) ?? 'unsupported: not available on this phone';
+  } catch (e) {
+    return `unsupported: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}

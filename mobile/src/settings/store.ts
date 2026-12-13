@@ -35,12 +35,14 @@ interface SettingsState {
   livingBackground: boolean;
   /** Let the server "listen" to a short clip of an imported song to identify it. */
   aiListen: boolean;
+  /** Visualizer: also follow the phone's output (other apps), not only Aura's own playback. */
+  vizPhone: boolean;
   recentSearches: string[];
   themeMode: ThemeMode;
   setThemeMode: (m: ThemeMode) => void;
   setServerUrl: (url: string) => void;
   setOnboarded: (v: boolean) => void;
-  toggle: (key: 'haptics' | 'livingBackground' | 'aiListen') => void;
+  toggle: (key: 'haptics' | 'livingBackground' | 'aiListen' | 'vizPhone') => void;
   pushRecentSearch: (q: string) => void;
   clearRecentSearches: () => void;
 }
@@ -53,6 +55,7 @@ export const useSettings = create<SettingsState>()(
       haptics: true,
       livingBackground: true,
       aiListen: true,
+      vizPhone: false,
       recentSearches: [],
       themeMode: 'system',
       setThemeMode: (themeMode) => set({ themeMode }),
@@ -79,8 +82,9 @@ export const useSettings = create<SettingsState>()(
         delete s.hazeGlass;
         return s as unknown as SettingsState;
       },
-      partialize: ({ serverUrl, onboarded, haptics, livingBackground, aiListen, recentSearches, themeMode }) => ({
+      partialize: ({ serverUrl, onboarded, haptics, livingBackground, aiListen, vizPhone, recentSearches, themeMode }) => ({
         aiListen,
+        vizPhone,
         themeMode,
         serverUrl,
         onboarded,

@@ -1,11 +1,13 @@
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { usePathname } from 'expo-router';
-import { Cast, ChevronDown, Ellipsis, Heart, ListMusic, MicVocal, MoonStar, SkipForward } from 'lucide-react-native';
-import { memo, useEffect, useState } from 'react';
+import { AudioWaveform, Cast, ChevronDown, Ellipsis, Heart, ListMusic, MicVocal, MoonStar, SkipForward } from 'lucide-react-native';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { BackHandler, StyleSheet, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture, useTapGesture } from 'react-native-gesture-handler';
 import Animated, {
+  FadeIn,
+  FadeOut,
   interpolate,
   useAnimatedReaction,
   useAnimatedStyle,
@@ -44,6 +46,8 @@ import { LivingBackground } from './LivingBackground';
 import { LyricsView } from './LyricsView';
 import { QueueView } from './QueueView';
 import { Scrubber } from './Scrubber';
+import { Visualizer, type VizSource } from './viz/Visualizer';
+import { VizOverlay } from './viz/VizOverlay';
 
 const HIDDEN_ON = ['/onboarding', '/auth'];
 
@@ -120,6 +124,8 @@ export function PlayerSheet() {
   const hidden = HIDDEN_ON.some((p) => path.startsWith(p));
   const palette = usePalette(art(track?.artwork, 'small'));
   const [bgMounted, setBgMounted] = useState(false);
+  const [viz, setViz] = useState<{ source: VizSource; phone: 'off' | 'on' | 'denied' | 'unsupported' }>({ source: 'none', phone: 'off' });
+  const onVizSource = useCallback((source: VizSource, phone: 'off' | 'on' | 'denied' | 'unsupported') => setViz({ source, phone }), []);
 
   const p = chrome.playerProgress;
   const c = chrome.dockCollapsed;
@@ -325,6 +331,9 @@ export function PlayerSheet() {
   if (!track || hidden) return null;
 
   const coverUri = art(track.artwork, 'large');
+  const showViz = isOpen && panel === 'visualizer';
+  // The ball sits in the open middle of the screen, between the header and the controls.
+  const vizBall: [number, number] = [0.62, (panelTop + panelHeight * 0.46) / H];
   const zoneHeight = panel === 'none' ? titleY + 66 : panelTop - 4;
 
   return (
@@ -332,16 +341,24 @@ export function PlayerSheet() {
       <Animated.View style={[styles.sheet, sheetStyle]}>
         {/* Mini look */}
         <Animated.View style={[StyleSheet.absoluteFill, miniSurfaceStyle]} pointerEvents="none">
-          <Surface radius={g.MINI_H / 2} style={StyleSheet.absoluteFill} tint={alpha(palette.dominant, 0.16)} />
+          <Surface radius={g.MINI_H / 2} style={StyleSheet.absoluteFill} tint={alpha(palette.dominant, 0.18)} lift={false} />
         </Animated.View>
 
         {/* Full look */}
         <Animated.View style={[StyleSheet.absoluteFill, fullBgStyle]} pointerEvents="none">
           {bgMounted && living ? (
-            <LivingBackground uri={art(track.artwork, 'medium')} palette={palette} animate={isOpen} />
+            <LivingBackground uri={art(track.artwork, 'medium')} palette={palette} animate={isOpen && panel !== 'visualizer'} />
           ) : (
             <LinearGradient colors={[palette.dark, darkColors.bg]} style={StyleSheet.absoluteFill} />
           )}
+          {showViz ? (
+            <Animated.View entering={FadeIn.duration(420)} exiting={FadeOut.duration(220)} style={[StyleSheet.absoluteFill, { backgroundColor: '#000' }]}>
+              <Visualizer palette={palette} active={showViz} width={W} height={H} ballAt={vizBall} onSource={onVizSource} />
+              {/* Keeps the header and the controls readable over the picture. */}
+              <LinearGradient colors={['rgba(0,0,0,0.72)', 'rgba(0,0,0,0)']} style={[styles.vizShade, { top: 0, height: panelTop + 24 }]} />
+              <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.82)']} style={[styles.vizShade, { top: scrubY - 90, bottom: 0 }]} />
+            </Animated.View>
+          ) : null}
         </Animated.View>
 
         {/* Mini player row */}
@@ -440,7 +457,15 @@ export function PlayerSheet() {
           {/* Lyrics / queue panel */}
           {panel !== 'none' ? (
             <Animated.View style={[styles.panelBody, { top: panelTop, height: panelHeight }, panelBodyStyle]}>
-              {panel === 'lyrics' ? <LyricsView track={track} height={panelHeight} /> : <QueueView />}
+              {panel === 'lyrics' ? (
+                <LyricsView track={track} height={panelHeight} />
+              ) : panel === 'queue' ? (
+                <QueueView />
+              ) : (
+                <View style={{ paddingHorizontal: GUTTER, paddingTop: 2 }} pointerEvents="box-none">
+                  <VizOverlay source={viz.source} phone={viz.phone} />
+                </View>
+              )}
             </Animated.View>
           ) : null}
 
@@ -452,6 +477,7 @@ export function PlayerSheet() {
             <Controls width={W - GUTTER * 2} />
           </View>
           <View style={[styles.bottomBar, { top: bottomBarY, left: GUTTER, right: GUTTER }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             <IconButton
               icon={MicVocal}
               label="Lyrics"
@@ -460,6 +486,15 @@ export function PlayerSheet() {
               onPress={() => setPanel('lyrics')}
               background={panel === 'lyrics' ? 'rgba(255,255,255,0.12)' : undefined}
             />
+            <IconButton
+              icon={AudioWaveform}
+              label="Visualizer"
+              active={panel === 'visualizer'}
+              color={panel === 'visualizer' ? darkColors.accent : darkColors.textSecondary}
+              onPress={() => setPanel('visualizer')}
+              background={panel === 'visualizer' ? 'rgba(255,90,54,0.16)' : undefined}
+            />
+            </View>
             <PressableScale onPress={() => openAudioQuality(track)} scaleTo={0.94} accessibilityLabel="Audio quality and signal path" style={{ flexShrink: 1 }}>
               <QualityBadge track={track} />
             </PressableScale>
@@ -513,6 +548,7 @@ const useStyles = makeStyles((colors) => ({
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   panelHeader: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 8 },
   panelBody: { position: 'absolute', left: 0, right: 0 },
+  vizShade: { position: 'absolute', left: 0, right: 0 },
   abs: { position: 'absolute' },
   bottomBar: { position: 'absolute', height: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   art: { position: 'absolute', left: 0, top: 0, overflow: 'hidden', backgroundColor: colors.surface },

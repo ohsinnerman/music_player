@@ -144,7 +144,7 @@ export function Dock() {
       <Animated.View style={[styles.pillWrap, { left: g.M, top: g.tabY, height: g.TAB_H }, pillStyle]}>
         <Surface radius={g.TAB_H / 2} style={StyleSheet.absoluteFill} />
         <View style={[StyleSheet.absoluteFill, { overflow: 'hidden', borderRadius: g.TAB_H / 2 }]}>
-          <Animated.View style={[styles.lens, { height: g.TAB_H - 8, backgroundColor: colors.accentSoft, borderColor: alpha(colors.accent, 0.32) }, lensStyle]} />
+          <Animated.View style={[styles.lens, { height: g.TAB_H - 8, backgroundColor: colors.accentSoft, borderColor: alpha(colors.accent, 0.2) }, lensStyle]} />
           <Animated.View style={[styles.row, rowStyle]}>
             {TABS.map((t, i) => (
               <TabButton
@@ -186,7 +186,7 @@ const useStyles = makeStyles(() => ({
     top: 4,
     left: 0,
     borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   tab: { alignItems: 'center', justifyContent: 'center', height: 54, gap: 3 },
   icon: { width: 26, height: 26 },

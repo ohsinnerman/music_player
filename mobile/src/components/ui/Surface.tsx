@@ -23,6 +23,8 @@ export interface SurfaceProps {
   /** Hairline edge (on by default, except bars). */
   border?: boolean;
   pointerEvents?: 'auto' | 'none' | 'box-none' | 'box-only';
+  /** Drop shadow under floating surfaces (light theme only; default on). Turn off on surfaces that animate. */
+  lift?: boolean;
 }
 
 /**
@@ -30,8 +32,11 @@ export interface SurfaceProps {
  * and, for floating surfaces, a faint light along the top and a soft shadow.
  * No blur — it looks the same on every phone and costs nothing to draw.
  * Motion comes from the components that use it (springs, fades), not from here.
+ *
+ * Shadows only in the light theme: on near-black they're invisible, but Android
+ * still re-renders an elevation shadow on every frame a parent animates.
  */
-export const Surface = memo(function Surface({ children, style, radius = 28, tone = 'overlay', tint, border, pointerEvents }: SurfaceProps) {
+export const Surface = memo(function Surface({ children, style, radius = 28, tone = 'overlay', tint, border, pointerEvents, lift = true }: SurfaceProps) {
   const colors = useColors();
   const bg = tone === 'overlay' ? colors.chrome : tone === 'bar' ? colors.bar : tone === 'scrim' ? colors.scrimSurface : colors.surface;
   const edge = border ?? tone !== 'bar';
@@ -41,7 +46,7 @@ export const Surface = memo(function Surface({ children, style, radius = 28, ton
       style={[
         { borderRadius: radius, overflow: 'hidden', backgroundColor: bg },
         edge && { borderWidth: StyleSheet.hairlineWidth * 2, borderColor: tone === 'scrim' ? 'rgba(255,255,255,0.18)' : colors.chromeBorder },
-        tone === 'overlay' && styles.lift,
+        tone === 'overlay' && lift && colors.scheme === 'light' && styles.lift,
         style,
       ]}
     >
@@ -58,7 +63,7 @@ const styles = StyleSheet.create({
   lift: {
     elevation: 10,
     shadowColor: '#000',
-    shadowOpacity: 0.35,
+    shadowOpacity: 0.12,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 8 },
   },

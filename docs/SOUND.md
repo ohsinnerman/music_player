@@ -67,6 +67,23 @@ Android (`AudioManager.setPreferredMixerAttributes`) to open the DAC:
 The Sound screen and the Audio quality sheet say which one is active. In bit-perfect mode Android's
 volume may be fixed at full — use the DAC's own volume. Turning the toggle off releases the DAC.
 
+## Visualizer feed
+
+The visualizer reads sound, never identifies songs. Two sources (`Viz.kt`):
+
+- **Aura output** — every buffer leaving the output stage (after EQ / ReplayGain / downmix) is
+  folded to mono into a ring buffer with its media timestamps. Each screen frame the JS thread asks
+  for `vizFrame()`: 2048 samples ending at the sink's *playout* position (`getCurrentPositionUs`,
+  extrapolated between buffers), so the picture matches what you hear, not what was just decoded.
+- **Phone output** (optional, Android) — `android.media.audiofx.Visualizer` on session 0, the
+  output mix: the sound of whatever app is playing (Apple Music, Spotify…), 8-bit FFT at ~20 Hz.
+  Needs the RECORD_AUDIO permission, asked the first time you turn on **phone** in the visualizer.
+  Some phones refuse session 0; the readout then says "not on this phone". Aura output wins while
+  Aura is playing.
+
+Each frame: Hann-windowed FFT → 24 log bands (40 Hz–16 kHz, −70…−10 dB, slight treble tilt) with
+35 ms attack / 220 ms release, plus level, bass / mid / high and a "kick" envelope from bass flux.
+
 ## What isn't claimed
 
 - On the built-in speaker, wired headphones or Bluetooth, Android's mixer still runs at its own rate

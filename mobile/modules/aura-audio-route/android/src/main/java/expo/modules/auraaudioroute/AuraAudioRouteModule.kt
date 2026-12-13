@@ -59,6 +59,12 @@ class AuraAudioRouteModule : Module() {
       }.apply { name = "aura-spectrum" }.start()
     }
 
+    // Visualizer: [source, level, bass, mid, high, kick, 24 bands], polled ~60×/s while it's on screen.
+    Function("vizFrame") { Viz.frame() }
+
+    // Phone output (system mix) for the visualizer; RECORD_AUDIO must be granted first.
+    Function("vizSystem") { enable: Boolean -> Viz.systemMix(enable) }
+
     /** What the player's output stage is doing right now. */
     Function("getDspState") {
       AuraDsp.state + mapOf("bitPerfect" to AuraDsp.bitPerfect, "hooked" to AuraDsp.hooked)

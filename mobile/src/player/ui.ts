@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { chrome } from '@/lib/chrome';
 import { spring } from '@/theme';
 
-export type PlayerPanel = 'none' | 'lyrics' | 'queue';
+export type PlayerPanel = 'none' | 'lyrics' | 'queue' | 'visualizer';
 
 interface PlayerUi {
   panel: PlayerPanel;
