@@ -7,6 +7,7 @@ mod art;
 mod audio;
 mod jobs;
 mod library;
+mod log;
 mod media_keys;
 mod model;
 mod pages;
@@ -28,6 +29,7 @@ fn main() {
         app::demo::shots(&dir);
         return;
     }
+    log::line(format!("Aura {} starting", app::LABEL));
     let settings = settings::Settings::load();
     let (w, h) = settings.window;
     let opts = Options {
@@ -39,7 +41,7 @@ fn main() {
         ..Options::default()
     };
     if let Err(e) = rust_glass::run(opts, app::AuraApp::new(settings)) {
-        eprintln!("Aura couldn't start: {e}");
+        log::line(format!("couldn't start: {e}"));
         #[cfg(windows)]
         {
             let _ = rfd::MessageDialog::new().set_title("Aura").set_description(format!("Aura couldn't start:\n{e}")).set_level(rfd::MessageLevel::Error).show();

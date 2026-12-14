@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.9-beta — 2026-12-14
+
+Windows app fixes from the first run on a real PC.
+
+- **Server connection:** fixed "native-tls: unable to find any user-specified roots in the final cert
+  chain". The app now trusts Windows' own certificate store instead of a bundled list, so home,
+  search, streaming and lyrics load (also behind antivirus HTTPS scanning or a company proxy).
+- **FLAC playing through to the end, without gaps:** the sound thread now waits a few microseconds for
+  the audio buffer instead of outputting a whole buffer of silence when it was busy; 2 s decoded
+  ahead instead of 1 s (OneDrive / slow-disk files); the output device is re-opened only on a real
+  device change (a failed name lookup used to tear the stream down); a song that is still decoding
+  can no longer be marked finished by the previous song's decoder; a damaged frame or a read hiccup
+  is skipped instead of stopping the song.
+- **Log file** at `%LOCALAPPDATA%\Aura\aura.log` (Settings → About → Open the log): songs started,
+  where each ended versus its length, buffer underruns, device changes and errors.
+- Tested: FLAC 16/44.1, 24/96, 24/192, 5.1, big embedded covers, ID3-tagged and damaged files all
+  decode to the last sample.
+
 ## 1.2.8-beta — 2026-12-14
 
 - **Aura for Windows** (`desktop/`, Rust): a native PC app on the same backend, built by GitHub

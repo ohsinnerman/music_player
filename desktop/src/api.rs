@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use ureq::Agent;
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::model::*;
 
@@ -20,7 +20,10 @@ pub struct Api {
 /// One HTTP agent for everything (connection reuse), using the OS's own TLS.
 pub fn agent(timeout: Option<Duration>) -> Agent {
     Agent::config_builder()
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
+        // Windows' own certificate store. (ureq's default with native-tls is its bundled Mozilla list
+        // *instead of* the system store, which Windows' TLS rejects: "unable to find any
+        // user-specified roots in the final cert chain".)
+        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .timeout_global(timeout)
         .user_agent(concat!("Aura-Desktop/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -133,6 +136,17 @@ pub fn download(agent: &Agent, url: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs the network"]
+    fn tls_uses_the_system_store() {
+        let a = agent(Some(Duration::from_secs(20)));
+        let r = a.get("https://api.github.com/zen").call();
+        // Any HTTP answer (even 403) means the TLS handshake worked.
+        assert!(r.is_ok() || matches!(r, Err(ureq::Error::StatusCode(_))), "{r:?}");
+        let old: Agent = Agent::config_builder().tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build()).build().into();
+        println!("old config: {:?}", old.get("https://api.github.com/zen").call().map(|r| r.status()));
+    }
     #[test]
     fn base_url() {
         assert_eq!(Api::new("https://x.app/").base, "https://x.app/v1");

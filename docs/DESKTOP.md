@@ -52,6 +52,12 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
 | Alt + ← | Back |
 | Esc | Close Now playing |
 
+## Log
+
+`%LOCALAPPDATA%\Aura\aura.log` (Settings → About → *Open the log*) records each song started, where it
+ended versus its length, buffer underruns, output-device changes and errors. Send it along when
+something misbehaves.
+
 ## Settings
 
 *Settings → Server* points the app at another backend (it checks `/health` before saving). Also there:

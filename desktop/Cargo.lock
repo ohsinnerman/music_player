@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "aura-desktop"
-version = "1.2.8"
+version = "1.2.9"
 dependencies = [
  "cpal",
  "crossbeam-channel",

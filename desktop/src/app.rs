@@ -540,7 +540,12 @@ impl AuraApp {
         while let Ok(m) = self.jobs.rx.try_recv() {
             match m {
                 Msg::Home(_) if self.demo_pos.is_some() => {}
-                Msg::Home(r) => self.home = Some(to_load(r)),
+                Msg::Home(r) => {
+                    if let Err(e) = &r {
+                        crate::log::line(format!("home failed: {e}"));
+                    }
+                    self.home = Some(to_load(r));
+                }
                 Msg::Search(seq, r) if seq == self.search_seq => self.search = Some(to_load(r)),
                 Msg::Search(..) => {}
                 Msg::Album(id, r) => {
@@ -590,7 +595,10 @@ impl AuraApp {
                             self.load_home();
                             Ok("Connected and saved.".into())
                         }
-                        Err(e) => Err(e),
+                        Err(e) => {
+                            crate::log::line(format!("server check failed: {e}"));
+                            Err(e)
+                        }
                     })
                 }
                 Msg::Toast(s) => ctx.toast(None, s),
@@ -610,6 +618,7 @@ impl AuraApp {
         self.snap = self.player.snapshot();
         if self.snap.ended != self.last_ended {
             self.last_ended = self.snap.ended;
+            crate::log::line(format!("song finished at {:.1}s of {:.1}s", self.snap.position, self.snap.duration));
             self.next(true);
             self.snap = self.player.snapshot();
         }
@@ -617,6 +626,7 @@ impl AuraApp {
             self.last_error = self.snap.error.clone();
             let title = self.queue.current().map(|t| t.title.clone()).unwrap_or_default();
             let why = self.snap.error.clone().unwrap_or_default();
+            crate::log::line(format!("playback error on {title}: {why}"));
             ctx.toast(Some(Icon::Warning), format!("Couldn't play {title}: {why}"));
         }
         // Search as you type, 300 ms after the last key.
@@ -857,6 +867,7 @@ impl AuraApp {
         let mut add = false;
         let mut remove: Option<usize> = None;
         let mut rescan = false;
+        let mut open_log = false;
         let snap_dev = self.snap.device.clone();
         let st = &mut self.settings;
         let folders = self.lib.folders.clone();
@@ -929,6 +940,9 @@ impl AuraApp {
                     section_title(ui, "About", None);
                     ui.card(|ui| {
                         ui.label(&format!("Aura for Windows {LABEL}"));
+                        if ui.add(Button::new("Open the log").icon(Icon::Folder).plain()).clicked() {
+                            open_log = true;
+                        }
                         ui.secondary("Shortcuts: Space play/pause · Ctrl+→ next · Ctrl+← previous · Ctrl+L like · Esc close the player · Alt+← back");
                     });
                 });
@@ -952,6 +966,16 @@ impl AuraApp {
         }
         if rescan {
             self.rescan();
+        }
+        if open_log {
+            let p = crate::log::path();
+            crate::log::line("log opened from Settings");
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", p.display())).spawn();
+            }
+            #[cfg(not(windows))]
+            ctx.toast(Some(Icon::Info), p.display().to_string());
         }
     }
 

@@ -78,6 +78,8 @@ struct Shared {
     decoder_done: AtomicBool,
     seek_req: Mutex<Option<f64>>,
     stream_error: AtomicBool,
+    /// Callbacks that found the queue empty mid-song (logged per song).
+    underruns: AtomicU64,
     state: Mutex<State>,
     tap: Arc<Tap>,
     wake: Wake,
@@ -88,8 +90,8 @@ pub struct Player {
     http: ureq::Agent,
 }
 
-/// About a second of stereo at 48 kHz: enough to ride out a slow disk / network read.
-const QUEUE_SECS: f64 = 1.0;
+/// Two seconds decoded ahead: rides out a slow disk, a OneDrive file being fetched, or a busy PC.
+const QUEUE_SECS: f64 = 2.0;
 
 impl Player {
     pub fn new(tap: Arc<Tap>, wake: Wake) -> Self {
@@ -104,6 +106,7 @@ impl Player {
             decoder_done: AtomicBool::new(true),
             seek_req: Mutex::new(None),
             stream_error: AtomicBool::new(false),
+            underruns: AtomicU64::new(0),
             state: Mutex::new(State { status: Status::Idle, duration: 0.0, format: None, error: None, ended: 0, device: None }),
             tap,
             wake,
@@ -207,21 +210,42 @@ impl Player {
 /* ───────────── Output ───────────── */
 
 fn output_thread(s: Arc<Shared>) {
+    let mut last_err = String::new();
     loop {
         match open_output(&s) {
             Ok(stream) => {
                 s.stream_error.store(false, Ordering::SeqCst);
+                last_err.clear();
                 let dev_name = default_device_name();
+                crate::log::line(format!("output opened: {}", s.state.lock().device.clone().unwrap_or_default()));
                 // Watch for device errors and default-device changes (Bluetooth / USB DAC plugged in…).
+                // A name lookup that fails for a moment is ignored; only a real, different device
+                // (seen twice in a row) or a stream error rebuilds the stream.
+                let mut changed = 0;
                 loop {
-                    thread::sleep(Duration::from_millis(500));
-                    if s.stream_error.load(Ordering::SeqCst) || default_device_name() != dev_name {
+                    thread::sleep(Duration::from_millis(1500));
+                    if s.stream_error.load(Ordering::SeqCst) {
+                        crate::log::line("output stream error; reopening");
                         break;
+                    }
+                    match default_device_name() {
+                        Some(n) if Some(&n) != dev_name.as_ref() => {
+                            changed += 1;
+                            if changed >= 2 {
+                                crate::log::line(format!("default output changed to {n}; reopening"));
+                                break;
+                            }
+                        }
+                        _ => changed = 0,
                     }
                 }
                 drop(stream);
             }
             Err(e) => {
+                if e != last_err {
+                    crate::log::line(format!("no output: {e}"));
+                    last_err = e.clone();
+                }
                 s.state.lock().device = Some(format!("No output: {e}"));
                 thread::sleep(Duration::from_secs(2));
             }
@@ -270,8 +294,12 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
                 let gain = v * v; // perceptual curve
                 let mut played = 0u64;
                 mono.clear();
-                match s.queue.try_lock() {
-                    Some(mut q) => {
+                mono.reserve(frames);
+                // Everyone else holds this lock for microseconds; waiting for it is far better than
+                // dropping a whole buffer to silence (that was audible as gaps).
+                {
+                    let mut q = s.queue.lock();
+                    {
                         for f in 0..frames {
                             let o = f * ch;
                             if q.len() >= 2 {
@@ -292,10 +320,12 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
                                 for c in 0..ch {
                                     data[o + c] = silence;
                                 }
+                                if f == 0 && !s.decoder_done.load(Ordering::Relaxed) {
+                                    s.underruns.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
                     }
-                    None => data.iter_mut().for_each(|x| *x = silence),
                 }
                 if played > 0 {
                     s.played.fetch_add(played, Ordering::Relaxed);
@@ -303,7 +333,7 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
                 }
             },
             move |e| {
-                eprintln!("output stream error: {e}");
+                crate::log::line(format!("output stream error: {e}"));
                 err_s.stream_error.store(true, Ordering::SeqCst);
             },
             None,
@@ -316,6 +346,10 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
 fn decode(s: &Arc<Shared>, epoch: u64, src: Source, start: f64, http: &ureq::Agent) -> Result<(), String> {
     let alive = || s.epoch.load(Ordering::SeqCst) == epoch;
     let mut hint = Hint::new();
+    let src_name = match &src {
+        Source::File(p) => p.display().to_string(),
+        Source::Url(u) => u.clone(),
+    };
     let media: Box<dyn MediaSource> = match &src {
         Source::File(p) => {
             if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
@@ -362,6 +396,9 @@ fn decode(s: &Arc<Shared>, epoch: u64, src: Source, start: f64, http: &ureq::Age
 
     let mut rs = Rs::new(in_rate, s.out_rate.load(Ordering::SeqCst));
     let mut started = false;
+    let mut read_errors = 0u32;
+    s.underruns.store(0, Ordering::Relaxed);
+    crate::log::line(format!("playing {src_name} → {} at {} Hz out", s.state.lock().format.clone().unwrap_or_default(), s.out_rate.load(Ordering::SeqCst)));
     loop {
         if !alive() {
             return Ok(());
@@ -389,8 +426,13 @@ fn decode(s: &Arc<Shared>, epoch: u64, src: Source, start: f64, http: &ureq::Age
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                if !alive() {
+                    return Ok(());
+                }
                 let tail = rs.flush();
                 push(s, epoch, &tail);
+                let at = *s.base.lock() + (s.played.load(Ordering::SeqCst) as f64 + s.queue.lock().len() as f64 / 2.0) / out_rate.max(1) as f64;
+                crate::log::line(format!("end of file at {at:.1}s (duration {:.1}s), {} underruns", s.state.lock().duration, s.underruns.load(Ordering::Relaxed)));
                 s.decoder_done.store(true, Ordering::SeqCst);
                 s.wake.wake();
                 // Stay alive for a seek back into the song.
@@ -414,15 +456,26 @@ fn decode(s: &Arc<Shared>, epoch: u64, src: Source, start: f64, http: &ureq::Age
                 if !alive() {
                     return Ok(());
                 }
-                return Err(format!("Playback stopped: {e}"));
+                // A damaged frame or a hiccup reading the file: skip ahead rather than stop.
+                read_errors += 1;
+                crate::log::line(format!("read error #{read_errors}: {e}"));
+                if read_errors > 50 {
+                    return Err(format!("Playback stopped: {e}"));
+                }
+                thread::sleep(Duration::from_millis(20));
+                continue;
             }
         };
+        read_errors = 0;
         if packet.track_id() != tid {
             continue;
         }
         let buf = match decoder.decode(&packet) {
             Ok(b) => b,
-            Err(SymError::DecodeError(_)) => continue,
+            Err(SymError::DecodeError(e)) => {
+                crate::log::line(format!("skipped a damaged frame: {e}"));
+                continue;
+            }
             Err(e) => return Err(format!("Decoding failed: {e}")),
         };
         let spec = *buf.spec();
@@ -683,6 +736,59 @@ impl MediaSource for HttpSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decodes a whole file through the real pipeline (draining like a fast speaker) and returns
+    /// the number of output frames at 48 kHz, plus the error if one happened.
+    fn run_through(path: &str) -> (u64, Option<String>, f64) {
+        let p = Player::new(Arc::new(Tap::default()), Wake::default());
+        let s = p.s.clone();
+        s.out_rate.store(48_000, Ordering::SeqCst);
+        let epoch = s.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        s.decoder_done.store(false, Ordering::SeqCst);
+        let d = s.clone();
+        let src = Source::File(std::path::PathBuf::from(path));
+        let http = p.http.clone();
+        let h = thread::spawn(move || decode(&d, epoch, src, 0.0, &http));
+        let mut frames = 0u64;
+        let t0 = std::time::Instant::now();
+        loop {
+            let n = { let mut q = s.queue.lock(); let n = q.len(); q.clear(); n };
+            frames += n as u64 / 2;
+            if s.decoder_done.load(Ordering::SeqCst) && s.queue.lock().is_empty() {
+                break;
+            }
+            if h.is_finished() {
+                break;
+            }
+            if t0.elapsed() > Duration::from_secs(240) {
+                panic!("timed out");
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let dur = s.state.lock().duration;
+        s.epoch.fetch_add(1, Ordering::SeqCst);
+        let err = h.join().unwrap().err();
+        (frames, err, dur)
+    }
+
+    #[test]
+    #[ignore = "needs FLAC files in /tmp/flac (see docs)"]
+    fn flac_plays_to_the_end() {
+        let mut bad = vec![];
+        for e in std::fs::read_dir(std::env::var("FLAC_DIR").unwrap_or("/tmp/flac".into())).unwrap() {
+            let path = e.unwrap().path();
+            if path.extension().and_then(|x| x.to_str()) != Some("flac") {
+                continue;
+            }
+            let (frames, err, dur) = run_through(path.to_str().unwrap());
+            let got = frames as f64 / 48_000.0;
+            println!("{}: {got:.2}s of {dur:.2}s err={err:?}", path.display());
+            if err.is_some() || (got - dur).abs() > 0.1 {
+                bad.push(path);
+            }
+        }
+        assert!(bad.is_empty(), "incomplete: {bad:?}");
+    }
 
     #[test]
     fn stereo_passthrough_and_mono_dup() {
