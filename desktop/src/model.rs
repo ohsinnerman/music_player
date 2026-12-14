@@ -124,7 +124,11 @@ impl Track {
     /// Key for the cover in the image cache (URL, or the file for local songs).
     pub fn art_key(&self, size: u8) -> Option<String> {
         if let Some(p) = &self.local_path {
-            return Some(format!("file-art:{p}"));
+            // The file's own cover first; the album cover from the web when it has none.
+            return Some(match self.artwork.pick(size) {
+                Some(u) => format!("file-art:{p}\n{u}"),
+                None => format!("file-art:{p}"),
+            });
         }
         self.artwork.pick(size).map(str::to_owned)
     }
@@ -384,7 +388,7 @@ pub struct Ident {
 
 /* ───────────── Web details for songs on this PC ───────────── */
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SummarySource {
     #[serde(default)]
     pub name: String,
@@ -392,7 +396,7 @@ pub struct SummarySource {
     pub url: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumInfo {
     #[serde(default)]
@@ -413,7 +417,7 @@ pub struct AlbumInfo {
     pub summary_source: Option<SummarySource>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistInfo {
     #[serde(default)]

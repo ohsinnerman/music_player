@@ -115,22 +115,53 @@ fn cache_name(key: &str) -> String {
 }
 
 fn load(agent: &Agent, dir: Option<&std::path::Path>, key: &str) -> Option<Decoded> {
-    let bytes = if let Some(path) = key.strip_prefix("file-art:") {
-        crate::library::embedded_cover(std::path::Path::new(path))?
-    } else {
-        let cached = dir.map(|d| d.join(cache_name(key)));
-        match cached.as_ref().and_then(|p| std::fs::read(p).ok()) {
+    let bytes = if let Some(rest) = key.strip_prefix("file-art:") {
+        // "file-art:<path>" or "file-art:<path>\n<web cover url>".
+        let (path, web) = match rest.split_once('\n') {
+            Some((p, u)) => (p, Some(u)),
+            None => (rest, None),
+        };
+        match crate::library::embedded_cover(std::path::Path::new(path)) {
             Some(b) => b,
-            None => {
-                let b = crate::api::download(agent, key).ok()?;
-                if let Some(p) = cached {
-                    let _ = std::fs::write(p, &b);
-                }
-                b
-            }
+            None => fetch(agent, dir, web?)?,
         }
+    } else {
+        fetch(agent, dir, key)?
     };
-    decode(&bytes)
+    let d = decode(&bytes);
+    if d.is_none() {
+        note_failure(key, "not an image this app can read");
+    }
+    d
+}
+
+/// A URL, from the disk cache or the network.
+fn fetch(agent: &Agent, dir: Option<&std::path::Path>, url: &str) -> Option<Vec<u8>> {
+    let cached = dir.map(|d| d.join(cache_name(url)));
+    if let Some(b) = cached.as_ref().and_then(|p| std::fs::read(p).ok()) {
+        return Some(b);
+    }
+    match crate::api::download(agent, url) {
+        Ok(b) => {
+            if let Some(p) = cached {
+                let _ = std::fs::write(p, &b);
+            }
+            Some(b)
+        }
+        Err(e) => {
+            note_failure(url, &e);
+            None
+        }
+    }
+}
+
+/// Logs the first few covers that couldn't be loaded (enough to diagnose, never a flood).
+fn note_failure(key: &str, why: &str) {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 25 {
+        let short: String = key.chars().take(140).collect();
+        crate::log::line(format!("cover failed: {short} — {why}"));
+    }
 }
 
 pub fn decode(bytes: &[u8]) -> Option<Decoded> {
@@ -140,4 +171,31 @@ pub fn decode(bytes: &[u8]) -> Option<Decoded> {
     let thumb = image::imageops::thumbnail(&rgba, 48, 48);
     let palette = palette::compute(thumb.as_raw());
     Some(Decoded { w: rgba.width(), h: rgba.height(), rgba: rgba.into_raw(), palette })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_cover_for_a_file_without_one() {
+        let dir = std::env::temp_dir().join("aura-art-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let song = dir.join("no-cover.mp3");
+        std::fs::write(&song, b"not audio").unwrap();
+        // A red 8x8 PNG "on the web".
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([220, 30, 30, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let server = crate::cast::server::MediaServer::start().unwrap();
+        let url = server.serve_bytes(png, "image/png", "png", "127.0.0.1");
+        let t = crate::model::Track { id: "local:x".into(), title: "x".into(), local_path: Some(song.to_string_lossy().into()), artwork: crate::model::Artwork { small: Some(url.clone()), medium: Some(url.clone()), large: Some(url) }, ..Default::default() };
+        let key = t.art_key(1).unwrap();
+        assert!(key.starts_with("file-art:") && key.contains('\n'));
+        let agent = crate::api::agent(Some(std::time::Duration::from_secs(5)));
+        let d = load(&agent, None, &key).expect("web cover");
+        assert_eq!((d.w, d.h), (8, 8));
+        // No web cover and none in the file: nothing (placeholder).
+        let bare = crate::model::Track { artwork: Default::default(), ..t };
+        assert!(load(&agent, None, &bare.art_key(1).unwrap()).is_none());
+    }
 }

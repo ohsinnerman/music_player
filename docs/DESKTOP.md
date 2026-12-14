@@ -29,8 +29,9 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
   all kept on the PC in `%APPDATA%\Aura\library.json`.
 - **On this PC:** add music folders (button, or drop a folder onto the window). FLAC, ALAC, WAV, AIFF,
   MP3, AAC/M4A and Ogg Vorbis, with tags and cover art read from the files. Browse as **Songs,
-  Albums or Artists**; album and artist pages add details from the web (summary, genres, label,
-  artist photo). Drop a single file to play it straight away.
+  Albums or Artists**. Songs without a cover in the file (or a cover.jpg next to it) get their
+  album's cover from the web, looked up automatically after each scan and cached; artists get a
+  photo. Album and artist pages add details from the web (summary, genres, label). Drop a single file to play it straight away.
 - **AI for songs on this PC** (same pipeline as the phone, on your server): lyrics come from a
   `.lrc` next to the file or its LYRICS tag first; otherwise the server identifies the song from its
   tags and file name (Groq AI tidies messy names) and finds lyrics on LRCLIB; if that fails and

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.1-beta — 2026-12-14
+
+- **Windows: album covers for songs on this PC.** Songs whose files have no cover (and no
+  cover.jpg / folder.jpg) get their album's cover from the web through your server
+  (`/enrich/album`), like the phone. Looked up automatically after every scan, gently (about one
+  album a second), cached for 30 days (albums with nothing found are retried the next day). Artist
+  photos for the Artists view too. "Get covers & details" on On this PC asks again on demand; a
+  cover inside the file always wins. Covers also go to TVs when casting.
+- Covers that fail to download are now written to the log (the first 25), with the reason.
+
 ## 1.3.0-beta — 2026-12-14
 
 Aura for Windows catches up with the phone app.

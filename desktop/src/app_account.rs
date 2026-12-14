@@ -41,6 +41,9 @@ pub struct Extra {
     pub local_filter: String,
     pub groups: Option<(u64, std::rc::Rc<Vec<crate::app::LocalAlbum>>, std::rc::Rc<Vec<crate::app::LocalArtist>>)>,
     pub album_info: std::collections::HashMap<String, crate::pages::Load<AlbumInfo>>,
+    pub web: crate::app::local_ui::WebInfo,
+    pub enrich: Option<(usize, usize, String)>,
+    pub enrich_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub artist_info: std::collections::HashMap<String, crate::pages::Load<ArtistInfo>>,
     // Sound.
     pub eq_query: String,

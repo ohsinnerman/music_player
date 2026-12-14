@@ -105,7 +105,9 @@ impl AuraApp {
             None => media.serve_remote(&self.api.play_url(&t.id), "audio/mpeg", "mp3", &host),
         };
         let art = match &t.local_path {
-            Some(p) => crate::library::embedded_cover(std::path::Path::new(p)).map(|b| media.serve_bytes(b, "image/jpeg", "jpg", &host)),
+            Some(p) => crate::library::embedded_cover(std::path::Path::new(p))
+                .map(|b| media.serve_bytes(b, "image/jpeg", "jpg", &host))
+                .or_else(|| t.artwork.pick(2).map(|u| if dev.is_gcast() { u.to_owned() } else { media.serve_remote(u, "image/jpeg", "jpg", &host) })),
             None => t.artwork.pick(2).map(|u| if dev.is_gcast() { u.to_owned() } else { media.serve_remote(u, "image/jpeg", "jpg", &host) }),
         };
         // Aura's TV screen: colours, quality, lyrics if we have them, what's next.

@@ -3,10 +3,16 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use rust_glass::prelude::*;
 
 use super::AuraApp;
+use crate::jobs::Msg;
 use crate::model::*;
 use crate::pages::Load;
 use crate::ui::*;
@@ -90,27 +96,232 @@ impl AuraApp {
         (g.1.clone(), g.2.clone())
     }
 
+    /// Details for a PC album (cover, summary…), from the disk cache or the web.
     pub(super) fn ensure_album_info(&mut self, artist: &str, title: &str, key: &str) {
-        if self.x.album_info.contains_key(key) || artist.is_empty() || title.is_empty() {
+        if artist.is_empty() || title.is_empty() || matches!(self.x.album_info.get(key), Some(Load::Loading)) {
+            return;
+        }
+        if !stale(self.x.web.albums.get(key)) {
+            if let Some(d) = self.x.web.albums.get(key).and_then(|c| c.data.clone()) {
+                self.x.album_info.insert(key.to_owned(), Load::Ready(d));
+            }
             return;
         }
         self.x.album_info.insert(key.to_owned(), Load::Loading);
         let (a, t, k) = (artist.to_owned(), title.to_owned(), key.to_owned());
-        self.bg(move |api| api.album_info(&a, &t), move |app, _, r| {
-            app.x.album_info.insert(k, crate::app::to_load(r));
-        });
+        self.bg(move |api| api.album_info(&a, &t), move |app, _, r| app.store_album_info(k, r));
     }
 
     pub(super) fn ensure_artist_info(&mut self, name: &str) {
         let key = name.to_lowercase();
-        if self.x.artist_info.contains_key(&key) || name.is_empty() {
+        if name.is_empty() || matches!(self.x.artist_info.get(&key), Some(Load::Loading)) {
+            return;
+        }
+        if !stale(self.x.web.artists.get(&key)) {
+            if let Some(d) = self.x.web.artists.get(&key).and_then(|c| c.data.clone()) {
+                self.x.artist_info.insert(key, Load::Ready(d));
+            }
             return;
         }
         self.x.artist_info.insert(key.clone(), Load::Loading);
         let n = name.to_owned();
-        self.bg(move |api| api.artist_info(&n), move |app, _, r| {
-            app.x.artist_info.insert(key, crate::app::to_load(r));
-        });
+        self.bg(move |api| api.artist_info(&n), move |app, _, r| app.store_artist_info(key, r));
+    }
+
+    fn store_album_info(&mut self, key: String, r: Result<AlbumInfo, String>) {
+        match r {
+            Ok(info) => {
+                self.x.web.put_album(&key, Some(info.clone()));
+                self.x.album_info.insert(key, Load::Ready(info));
+                self.apply_covers();
+            }
+            // "Not found" is remembered (asked again tomorrow); a network problem isn't.
+            Err(e) if e.contains("404") || e.contains("ot found") => {
+                self.x.web.put_album(&key, None);
+                self.x.album_info.insert(key, Load::Failed(e));
+            }
+            Err(e) => {
+                self.x.album_info.insert(key, Load::Failed(e));
+            }
+        }
+    }
+
+    fn store_artist_info(&mut self, key: String, r: Result<ArtistInfo, String>) {
+        match r {
+            Ok(info) => {
+                self.x.web.put_artist(&key, Some(info.clone()));
+                self.x.artist_info.insert(key, Load::Ready(info));
+            }
+            Err(e) if e.contains("404") || e.contains("ot found") => {
+                self.x.web.put_artist(&key, None);
+                self.x.artist_info.insert(key, Load::Failed(e));
+            }
+            Err(e) => {
+                self.x.artist_info.insert(key, Load::Failed(e));
+            }
+        }
+    }
+
+    /// Puts web album covers on songs on this PC (used when the file has no cover of its own).
+    pub(super) fn apply_covers(&mut self) {
+        let covers: HashMap<&String, &String> = self.x.web.albums.iter().filter_map(|(k, c)| Some((k, c.data.as_ref()?.cover.as_ref()?))).collect();
+        if covers.is_empty() {
+            return;
+        }
+        let fill = |t: &mut Track| -> bool {
+            if !t.is_local() {
+                return false;
+            }
+            let Some(url) = album_key(t).and_then(|k| covers.get(&k).map(|u| (*u).clone())) else { return false };
+            if t.artwork.large.as_deref() == Some(url.as_str()) {
+                return false;
+            }
+            t.artwork = Artwork { small: Some(url.clone()), medium: Some(url.clone()), large: Some(url) };
+            true
+        };
+        let mut changed = false;
+        for t in self.lib.local.iter_mut().chain(self.lib.liked.iter_mut()).chain(self.lib.history.iter_mut()) {
+            changed |= fill(t);
+        }
+        for p in self.lib.playlists.iter_mut() {
+            for t in p.tracks.iter_mut() {
+                changed |= fill(t);
+            }
+        }
+        for t in self.queue.tracks.iter_mut() {
+            changed |= fill(t);
+        }
+        if changed {
+            self.lib.generation += 1;
+            self.lib.mark_dirty();
+        }
+    }
+
+    /// Covers and details for every album and artist on this PC that hasn't been looked up
+    /// recently — one request every ~0.8 s (inside the server's limits). `force` asks again
+    /// about the ones that had nothing; a second call stops it.
+    pub(super) fn enrich_all(&mut self, force: bool) {
+        if self.x.enrich.is_some() {
+            if force {
+                self.x.enrich_cancel.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
+        let (albums, artists) = self.groups();
+        fn want<T>(c: Option<&Cached<T>>, force: bool) -> bool {
+            if force { c.is_none_or(|c| c.data.is_none()) || stale(c) } else { stale(c) }
+        }
+        let todo_albums: Vec<(String, String, String)> = albums
+            .iter()
+            .filter(|a| !a.artist.is_empty() && want(self.x.web.albums.get(&a.key), force))
+            .map(|a| (a.key.clone(), a.artist.clone(), a.title.clone()))
+            .collect();
+        let todo_artists: Vec<(String, String)> = artists
+            .iter()
+            .filter(|a| want(self.x.web.artists.get(&a.name.to_lowercase()), force))
+            .map(|a| (a.name.to_lowercase(), a.name.clone()))
+            .collect();
+        let total = todo_albums.len() + todo_artists.len();
+        if total == 0 {
+            return;
+        }
+        crate::log::line(format!("looking up {} albums and {} artists on the web", todo_albums.len(), todo_artists.len()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.x.enrich_cancel = cancel.clone();
+        self.x.enrich = Some((0, total, String::new()));
+        let api = self.api.clone();
+        let post = self.jobs.poster();
+        std::thread::Builder::new()
+            .name("aura-covers".into())
+            .spawn(move || {
+                let mut done = 0;
+                let mut stop = |e: &str| e.contains("429") || e.contains("busy") || e.contains("Can't reach");
+                for (key, artist, title) in todo_albums {
+                    if cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let label = title.clone();
+                    post.post(Msg::Apply(Box::new(move |app, _| app.x.enrich = Some((done, total, label)))));
+                    let r = api.album_info(&artist, &title);
+                    let halt = r.as_ref().err().is_some_and(|e| stop(e));
+                    post.post(Msg::Apply(Box::new(move |app, _| app.store_album_info(key, r))));
+                    done += 1;
+                    if halt {
+                        cancel.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(800));
+                }
+                for (key, name) in todo_artists {
+                    if cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let label = name.clone();
+                    post.post(Msg::Apply(Box::new(move |app, _| app.x.enrich = Some((done, total, label)))));
+                    let r = api.artist_info(&name);
+                    let halt = r.as_ref().err().is_some_and(|e| stop(e));
+                    post.post(Msg::Apply(Box::new(move |app, _| app.store_artist_info(key, r))));
+                    done += 1;
+                    if halt {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(800));
+                }
+                post.post(Msg::Apply(Box::new(move |app, _| {
+                    app.x.enrich = None;
+                    crate::log::line(format!("web lookup finished: {done} of {total}"));
+                })));
+            })
+            .ok();
+    }
+}
+
+/* ───────────── Web details cache ───────────── */
+
+const FRESH_SECS: u64 = 30 * 24 * 3600;
+const RETRY_EMPTY_SECS: u64 = 24 * 3600;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Cached<T> {
+    pub at: u64,
+    pub data: Option<T>,
+}
+
+fn stale<T>(c: Option<&Cached<T>>) -> bool {
+    match c {
+        None => true,
+        Some(c) => crate::ident::now().saturating_sub(c.at) > if c.data.is_some() { FRESH_SECS } else { RETRY_EMPTY_SECS },
+    }
+}
+
+/// Album / artist details from the web, kept between runs (`web-info.json`).
+#[derive(Default, Serialize, Deserialize)]
+pub struct WebInfo {
+    #[serde(default)]
+    pub albums: HashMap<String, Cached<AlbumInfo>>,
+    #[serde(default)]
+    pub artists: HashMap<String, Cached<ArtistInfo>>,
+    #[serde(skip)]
+    dirty: bool,
+}
+
+impl WebInfo {
+    pub fn load() -> Self {
+        std::fs::read(crate::library::data_dir().join("web-info.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    fn put_album(&mut self, key: &str, data: Option<AlbumInfo>) {
+        self.albums.insert(key.to_owned(), Cached { at: crate::ident::now(), data });
+        self.dirty = true;
+    }
+    fn put_artist(&mut self, key: &str, data: Option<ArtistInfo>) {
+        self.artists.insert(key.to_owned(), Cached { at: crate::ident::now(), data });
+        self.dirty = true;
+    }
+    pub fn save_if_dirty(&mut self) {
+        if self.dirty {
+            self.dirty = false;
+            let _ = std::fs::write(crate::library::data_dir().join("web-info.json"), serde_json::to_vec(self).unwrap_or_default());
+        }
     }
 }
 
@@ -118,6 +329,7 @@ impl AuraApp {
 
 pub enum LocalEv {
     FindLyrics,
+    Covers,
 }
 
 /// "On this PC": songs / albums / artists, folders, and the lyrics finder.
@@ -131,6 +343,8 @@ pub fn local_page(
     artists: &[LocalArtist],
     scanning: bool,
     batch: Option<&(usize, usize, String)>,
+    enrich: Option<&(usize, usize, String)>,
+    artist_info: &HashMap<String, Load<ArtistInfo>>,
     ev: &mut Option<LocalEv>,
     bottom: f32,
 ) {
@@ -151,8 +365,18 @@ pub fn local_page(
             if ui.add(Button::new(&label).icon(Icon::Flash)).clicked() {
                 *ev = Some(LocalEv::FindLyrics);
             }
+            let label = match enrich {
+                Some((i, n, _)) => format!("Getting covers {}/{} — Stop", i + 1, n),
+                None => "Get covers & details".into(),
+            };
+            if ui.add(Button::new(&label).icon(Icon::Photo)).clicked() {
+                *ev = Some(LocalEv::Covers);
+            }
         }
     });
+    if let Some((_, _, label)) = enrich.filter(|b| !b.2.is_empty()) {
+        ui.caption(&format!("Looking up “{label}” on the web — covers, artist photos, album details"));
+    }
     if let Some((_, _, label)) = batch.filter(|b| !b.2.is_empty()) {
         ui.caption(&format!("Looking up “{label}” — tags and file names first, AI when they're messy"));
     }
@@ -216,7 +440,11 @@ pub fn local_page(
             let list: Vec<&LocalArtist> = artists.iter().filter(|a| hit(&a.name)).collect();
             grid(ui, bottom, "local-artists", list.len(), |ui, i, size| {
                 let a = list[i];
-                let art = a.tracks.first().and_then(|t| t.art_key(1));
+                let photo = match artist_info.get(&a.name.to_lowercase()) {
+                    Some(Load::Ready(info)) => info.image.clone(),
+                    _ => None,
+                };
+                let art = photo.or_else(|| a.tracks.first().and_then(|t| t.art_key(1)));
                 let sub = songs(a.tracks.len());
                 if card(ui, k, size, art.as_deref(), &a.name, &sub, CardShape::Round).clicked {
                     k.acts.push(Action::Open(Route::LocalArtist(a.name.clone())));

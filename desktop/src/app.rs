@@ -204,6 +204,18 @@ impl AuraApp {
             demo_pos: None,
         };
         app.x.idents = crate::ident::Store::load();
+        app.x.web = local_ui::WebInfo::load();
+        for (k, c) in &app.x.web.albums {
+            if let Some(d) = &c.data {
+                app.x.album_info.insert(k.clone(), Load::Ready(d.clone()));
+            }
+        }
+        for (k, c) in &app.x.web.artists {
+            if let Some(d) = &c.data {
+                app.x.artist_info.insert(k.clone(), Load::Ready(d.clone()));
+            }
+        }
+        app.apply_covers();
         app.load_home();
         if !app.lib.folders.is_empty() {
             app.rescan();
@@ -678,6 +690,8 @@ impl AuraApp {
                     self.scanning = false;
                     let n = tracks.len();
                     self.lib.set_local(tracks);
+                    self.apply_covers();
+                    self.enrich_all(false);
                     let extra = if errors.is_empty() { String::new() } else { format!(" ({} couldn't be read)", errors.len()) };
                     ctx.toast(Some(Icon::Folder), format!("{n} songs on this PC{extra}"));
                 }
@@ -946,7 +960,7 @@ impl AuraApp {
         };
         let (albums, artists, playlists, genres) = (&self.albums, &self.artists, &self.playlists, &self.genres);
         let (home, search, query) = (&self.home, &self.search, &mut self.query);
-        let (ltab, lfilter, batch) = (&mut self.x.local_tab, &mut self.x.local_filter, self.x.batch.as_ref());
+        let (ltab, lfilter, batch, enrich) = (&mut self.x.local_tab, &mut self.x.local_filter, self.x.batch.as_ref(), self.x.enrich.as_ref());
         let (album_info, artist_info) = (&self.x.album_info, &self.x.artist_info);
         region(ctx, "page", r, |ui| {
             if reset {
@@ -990,7 +1004,7 @@ impl AuraApp {
                 Route::Local => {
                     ui.space(26.0);
                     back_btn(ui, &mut go_back);
-                    local_ui::local_page(ui, &mut k, ltab, lfilter, &lalbums, &lartists, scanning, batch, &mut local_ev, bottom);
+                    local_ui::local_page(ui, &mut k, ltab, lfilter, &lalbums, &lartists, scanning, batch, enrich, artist_info, &mut local_ev, bottom);
                 }
                 _ => {
                     ScrollArea::new().id("page").insets(26.0, bottom).fade(0.0, 30.0).show(ui, |ui| {
@@ -1027,8 +1041,10 @@ impl AuraApp {
         if route == Route::Sound {
             self.sound_page(ctx, r, bottom);
         }
-        if let Some(local_ui::LocalEv::FindLyrics) = local_ev {
-            self.find_all_lyrics(ctx);
+        match local_ev {
+            Some(local_ui::LocalEv::FindLyrics) => self.find_all_lyrics(ctx),
+            Some(local_ui::LocalEv::Covers) => self.enrich_all(true),
+            None => {}
         }
         if retry {
             self.retry();
@@ -1925,6 +1941,7 @@ impl App for AuraApp {
             self.save_at = ctx.time;
             self.lib.save_if_dirty();
             self.x.idents.save_if_dirty();
+            self.x.web.save_if_dirty();
         }
         if ctx.time - self.media_at > 1.0 {
             self.media_at = ctx.time;
