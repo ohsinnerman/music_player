@@ -207,6 +207,33 @@ pub fn shots(dir: &str) {
         h.step(&mut app, 1.0 / 60.0, &[]);
     }
     save(&h, w, hh, &format!("{dir}/6-visualizer.png"));
+    for (style, name) in [(1usize, "6b-drift"), (2, "6c-halo")] {
+        app.settings.viz_style = style;
+        let t0 = std::time::Instant::now();
+        for _ in 0..60 {
+            signal(&app.tap, t);
+            t += 1.0 / 60.0;
+            h.step(&mut app, 1.0 / 60.0, &[]);
+        }
+        println!("{name}: {:.1} ms/frame (software GPU)", t0.elapsed().as_secs_f64() * 1000.0 / 60.0);
+        save(&h, w, hh, &format!("{dir}/{name}.png"));
+    }
+    // Halfway through a swipe back to Drift.
+    app.settings.viz_style = 1;
+    for _ in 0..7 {
+        signal(&app.tap, t);
+        t += 1.0 / 60.0;
+        h.step(&mut app, 1.0 / 60.0, &[]);
+    }
+    save(&h, w, hh, &format!("{dir}/6d-sliding.png"));
+    let t0 = std::time::Instant::now();
+    let f = app.frame;
+    let colors = crate::viz::viz_colors(&crate::palette::FALLBACK);
+    for i in 0..30 {
+        app.x.scenes.prepare_drift(&mut h.ctx, rect(0.0, 0.0, 1440.0, 786.0), i as f32 * 0.016, &f, &colors);
+    }
+    println!("drift field: {:.1} ms on 2 cores", t0.elapsed().as_secs_f64() * 1000.0 / 30.0);
+    app.settings.viz_style = 0;
 
     app.now_open = false;
     // Sound & equalizer.

@@ -66,7 +66,9 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
 ![On this PC](screenshots/desktop-on-this-pc.jpg)
 ![Sound & equalizer](screenshots/desktop-sound.jpg)
 ![Play on TVs & speakers](screenshots/desktop-cast.jpg)
-![Visualizer](screenshots/desktop-visualizer.jpg)
+![Visualizer — Currents](screenshots/desktop-visualizer.jpg)
+![Visualizer — Drift](screenshots/desktop-visualizer-drift.jpg)
+![Visualizer — Halo](screenshots/desktop-visualizer-halo.jpg)
 
 ## Shortcuts
 

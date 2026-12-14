@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.2-beta — 2026-12-14
+
+- **Windows: three visualizers to swipe between** in Now playing → Visualizer: **Currents** (the
+  braille-dot scene), **Drift** (a slow, grainy field of colour folding over itself, breathing
+  with the bass, rippling on kicks) and **Halo** (the spectrum as a ring of light, shockwaves on
+  kicks, sparks in orbit). Drag sideways, use the arrows or dots, or ← / → on the keyboard; the
+  choice is remembered. All take their colours from the playing song's cover and work with
+  "PC output" too.
+
 ## 1.3.1-beta — 2026-12-14
 
 - **Windows: album covers for songs on this PC.** Songs whose files have no cover (and no

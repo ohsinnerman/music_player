@@ -20,6 +20,7 @@ mod palette;
 mod settings;
 mod ui;
 mod viz;
+mod viz2;
 
 use rust_glass::{Options, WindowIcon};
 

@@ -21,6 +21,7 @@ use crate::palette::{FALLBACK, Palette};
 use crate::settings::Settings;
 use crate::ui::*;
 use crate::viz::{self, Analyser, Frame, Loopback, Tap};
+use crate::viz2;
 use account_ui::Extra;
 
 #[cfg(feature = "shot")]
@@ -1452,6 +1453,25 @@ impl AuraApp {
         if tab == Tab::Visualizer {
             self.frame = self.analyser.frame(&self.tap);
         }
+        // Visualizer scenes: the current one, and its neighbour while sliding.
+        let mut viz_slots: Vec<(usize, Rect)> = Vec::new();
+        if tab == Tab::Visualizer {
+            let n = viz2::STYLES.len();
+            let style = self.settings.viz_style.min(n - 1);
+            let at = ctx.animate(Id::new("viz-style"), style as f32, Tuning::SMOOTH) - self.x.viz_drag / r.width().max(1.0);
+            let t = self.frame_time;
+            self.x.scenes.step(t, &self.frame);
+            for i in 0..n {
+                let off = i as f32 - at;
+                if off.abs() < 1.0 {
+                    viz_slots.push((i, r.translate(vec2(off * r.width(), 0.0))));
+                }
+            }
+            let colors = viz::viz_colors(&pal);
+            if let Some((_, rr)) = viz_slots.iter().find(|s| s.0 == 1) {
+                self.x.scenes.prepare_drift(ctx, *rr, t, &self.frame, &colors);
+            }
+        }
         {
             // Clipped to the view so the cover wash never spills over the player bar.
             let full = r.expand2(vec2(64.0, 0.0));
@@ -1459,11 +1479,22 @@ impl AuraApp {
             let mut p = ctx.painter(layer, clip);
             p.fill(full, 0.0, Color::hex(0x08080B));
             if tab == Tab::Visualizer {
+                drop(p);
                 let colors = viz::viz_colors(&pal);
-                let pitch = (r.width() / 300.0).max(4.2);
-                let tt = self.frame_time;
-                let ball = (0.62 + 0.08 * (tt * 0.21).sin(), 0.46 + 0.06 * (tt * 0.17).cos());
-                viz::draw(&mut p, r, tt, &self.frame, &colors, ball, pitch);
+                let t = self.frame_time;
+                for (i, rr) in &viz_slots {
+                    let clip = rr.intersect(r);
+                    let mut p = ctx.painter(layer, clip);
+                    match i {
+                        0 => {
+                            let pitch = (r.width() / 300.0).max(4.2);
+                            let ball = (0.62 + 0.08 * (t * 0.21).sin(), 0.46 + 0.06 * (t * 0.17).cos());
+                            viz::draw(&mut p, *rr, t, &self.frame, &colors, ball, pitch);
+                        }
+                        1 => self.x.scenes.draw_drift(&mut p, *rr),
+                        _ => self.x.scenes.draw_halo(&mut p, *rr, t, &self.frame, &colors),
+                    }
+                }
             } else {
                 if let Some((img, _)) = art {
                     let side = r.width().max(r.height()) * 1.2;
@@ -1521,6 +1552,49 @@ impl AuraApp {
             });
         }
         let body = rect(area.min.x, area.min.y + 56.0, area.width(), area.height() - 56.0);
+        let mut viz_to: Option<usize> = None;
+        let mut viz_drag = self.x.viz_drag;
+        if tab == Tab::Visualizer {
+            let n = viz2::STYLES.len();
+            let style = self.settings.viz_style.min(n - 1);
+            // Drag sideways anywhere on the scene to slide to the next one.
+            let sw = ui.interact(id.with("viz-swipe"), rect(r.min.x, body.min.y, r.width(), body.height() - 100.0), Sense::Drag);
+            if sw.held {
+                viz_drag += ui.ctx.input.delta.x;
+                // Resist past the ends.
+                if (style == 0 && viz_drag > 0.0) || (style == n - 1 && viz_drag < 0.0) {
+                    viz_drag *= 0.92;
+                }
+            } else if viz_drag.abs() > 0.5 {
+                if viz_drag < -r.width() * 0.12 && style + 1 < n {
+                    viz_to = Some(style + 1);
+                } else if viz_drag > r.width() * 0.12 && style > 0 {
+                    viz_to = Some(style - 1);
+                }
+                viz_drag = 0.0;
+            }
+            // Arrows at the sides.
+            let mid = body.center().y - 40.0;
+            if style > 0 && glyph_btn(&mut ui, "viz-prev", Rect::from_center_size(vec2(area.min.x + 22.0, mid), vec2(44.0, 44.0)), Glyph::Icon(Icon::ChevronLeft), 22.0, Color::white(0.8)).clicked {
+                viz_to = Some(style - 1);
+            }
+            if style + 1 < n && glyph_btn(&mut ui, "viz-next", Rect::from_center_size(vec2(area.max.x - 22.0, mid), vec2(44.0, 44.0)), Glyph::Icon(Icon::ChevronRight), 22.0, Color::white(0.8)).clicked {
+                viz_to = Some(style + 1);
+            }
+            // Name and dots, bottom centre.
+            let name = ui.layout_text(viz2::STYLES[style], &crate::ui::style(13.0, Weight::Semibold));
+            let cy = body.max.y - 26.0;
+            ui.painter().text(vec2(body.center().x - name.size.x / 2.0, cy - 26.0), &name, Color::white(0.85));
+            for i in 0..n {
+                let on = i == style;
+                let dr = Rect::from_center_size(vec2(body.center().x + (i as f32 - (n - 1) as f32 / 2.0) * 18.0, cy), vec2(if on { 18.0 } else { 7.0 }, 7.0));
+                let hit = ui.interact(id.with(("viz-dot", i)), dr.expand(6.0), Sense::Click);
+                ui.painter().fill(dr, Corner::Capsule, Color::white(if on { 0.9 } else if hit.hovered { 0.6 } else { 0.35 }));
+                if hit.clicked {
+                    viz_to = Some(i);
+                }
+            }
+        }
         if tab == Tab::Visualizer {
             // A small glass card with the song over the scene.
             let card = rect(body.min.x, body.max.y - 92.0, 420.0_f32.min(body.width()), 84.0);
@@ -1564,6 +1638,11 @@ impl AuraApp {
             self.tab = t;
         }
         self.viz_pc = viz_pc;
+        self.x.viz_drag = viz_drag;
+        if let Some(v) = viz_to {
+            self.settings.viz_style = v;
+            self.settings.save();
+        }
         if self.now_open && self.tab == Tab::Visualizer {
             ctx.request_repaint();
         }
@@ -1609,6 +1688,12 @@ impl AuraApp {
                 Key::Right if m.command => self.next(false),
                 Key::Left if m.command => self.prev(),
                 Key::Left if m.alt => self.go_back(),
+                Key::Left | Key::Right if !typing && self.now_open && self.tab == Tab::Visualizer => {
+                    let n = viz2::STYLES.len();
+                    let s = self.settings.viz_style.min(n - 1);
+                    self.settings.viz_style = if key == Key::Right { (s + 1).min(n - 1) } else { s.saturating_sub(1) };
+                    self.settings.save();
+                }
                 Key::Char('l') if m.command => {
                     if let Some(t) = self.queue.current().cloned() {
                         self.apply(ctx, Action::ToggleLike(t));

@@ -22,6 +22,8 @@ pub struct Settings {
     /// Google Cast app id of Aura's TV screen (empty = the standard receiver).
     pub tv_app_id: String,
     pub recent_searches: Vec<String>,
+    /// Visualizer scene: 0 Currents, 1 Drift, 2 Halo.
+    pub viz_style: usize,
 }
 
 /// Equalizer and loudness, applied live in the output stage.
@@ -60,6 +62,7 @@ impl Default for Settings {
             sound: Sound::default(),
             tv_app_id: String::new(),
             recent_searches: Vec::new(),
+            viz_style: 0,
         }
     }
 }

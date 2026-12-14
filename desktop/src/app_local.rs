@@ -235,7 +235,7 @@ impl AuraApp {
             .name("aura-covers".into())
             .spawn(move || {
                 let mut done = 0;
-                let mut stop = |e: &str| e.contains("429") || e.contains("busy") || e.contains("Can't reach");
+                let stop = |e: &str| e.contains("429") || e.contains("busy") || e.contains("Can't reach");
                 for (key, artist, title) in todo_albums {
                     if cancel.load(Ordering::SeqCst) {
                         break;

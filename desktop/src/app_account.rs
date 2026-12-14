@@ -51,6 +51,9 @@ pub struct Extra {
     pub eq_due: Option<f64>,
     pub eq_results: Option<crate::pages::Load<Vec<HeadphoneProfile>>>,
     pub eq_busy: bool,
+    // Visualizer scenes (swipe between them).
+    pub scenes: crate::viz2::Scenes,
+    pub viz_drag: f32,
     // Casting.
     pub cast_open: bool,
     pub cast: Option<crate::cast::Session>,
