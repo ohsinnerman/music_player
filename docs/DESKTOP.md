@@ -20,11 +20,23 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
 
 - **Home, Search, Album, Artist, Playlist and Genre pages** from the Aura server, with covers, shelves,
   charts and genre tiles. Search as you type; songs from your PC that match show up first.
-- **Library:** Liked Songs, your playlists (right-click a song → *Add to …* / *New playlist with this
-  song*), Recently played. Stored on the PC in `%APPDATA%\Aura\library.json`.
+- **Account (optional):** sign in with the same account as the phone and your likes, playlists and
+  recently played are the same on both. Whatever you liked or made before signing in moves into the
+  account. Songs on this PC never go to the server. The sign-in is kept in Windows Credential
+  Manager; Settings → Account has rename, change password, sign out (here / everywhere) and delete.
+- **Library:** Liked Songs, playlists (right-click a song → *Add to …* / *New playlist with this
+  song*; right-click a playlist to rename or delete it), Recently played. Without an account it's
+  all kept on the PC in `%APPDATA%\Aura\library.json`.
 - **On this PC:** add music folders (button, or drop a folder onto the window). FLAC, ALAC, WAV, AIFF,
-  MP3, AAC/M4A and Ogg Vorbis, with tags and cover art read from the files. Drop a single file
-  to play it straight away.
+  MP3, AAC/M4A and Ogg Vorbis, with tags and cover art read from the files. Browse as **Songs,
+  Albums or Artists**; album and artist pages add details from the web (summary, genres, label,
+  artist photo). Drop a single file to play it straight away.
+- **AI for songs on this PC** (same pipeline as the phone, on your server): lyrics come from a
+  `.lrc` next to the file or its LYRICS tag first; otherwise the server identifies the song from its
+  tags and file name (Groq AI tidies messy names) and finds lyrics on LRCLIB; if that fails and
+  *Listen to identify songs* is on, a 20-second clip is sent for Whisper to hear. What it learns
+  fills in missing titles and artists. Now playing offers *Listen to identify it* / *Search again*;
+  On this PC has *Find lyrics for all songs*.
 - **Player:** queue, shuffle, repeat (all / one), seek, volume, *Play next*, *Add to queue*, *Start
   radio*. Media keys, Bluetooth headset buttons and the Windows media flyout control Aura and show the
   cover.
@@ -34,11 +46,25 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
   - **Visualizer:** the same braille-dot "currents" scene as the phone app, driven by the music.
     Switch on **PC output** to visualise anything the PC plays (Spotify, YouTube, Apple Music…) through
     WASAPI loopback — no recognition, nothing recorded.
-- **Sound:** decoding by Symphonia, 32-bit float output through WASAPI at the device's mix rate
-  (high-quality resampling with rubato when the file's rate differs), 5.1/7.1 folded down to stereo.
-  Follows the Windows default output device when you switch it.
+- **Sound & equalizer:** 10-band EQ (drag the points, double-click to reset a band) with presets
+  and the live response curve; **headphone correction** from AutoEq (search your headphones); a
+  preamp that keeps boosts from clipping; **ReplayGain** (track / album, preamp, gain for untagged
+  songs, clipping protection from the peak tags). Same filters as the phone.
+- **Play on TVs & speakers** (the cast button in the player bar): Google Cast devices and DLNA
+  receivers/speakers are found automatically. With an Aura TV-screen app id (Settings → Play on TVs
+  & speakers) a Chromecast shows lyrics, colours and up next; otherwise Google's standard screen.
+  Songs on this PC are served from the PC (Windows asks once to let Aura through the firewall —
+  allow *private networks*). Yamaha MusicCast receivers also get power, input, sound program and
+  volume controls. Google Cast plays up to 96 kHz; use DLNA for 176/192 kHz files.
+- **Audio engine:** decoding by Symphonia, 32-bit float output through WASAPI at the device's mix
+  rate (high-quality resampling with rubato when the file's rate differs), 5.1/7.1 folded down to
+  stereo. Follows the Windows default output device when you switch it.
 
 ![Lyrics](screenshots/desktop-lyrics.jpg)
+![AI for songs on this PC](screenshots/desktop-ai-lyrics.jpg)
+![On this PC](screenshots/desktop-on-this-pc.jpg)
+![Sound & equalizer](screenshots/desktop-sound.jpg)
+![Play on TVs & speakers](screenshots/desktop-cast.jpg)
 ![Visualizer](screenshots/desktop-visualizer.jpg)
 
 ## Shortcuts
@@ -82,6 +108,11 @@ checked headlessly: `cargo run --features shot -- <folder>` renders screenshots 
 |---|---|
 | `main.rs` | window options and icon |
 | `app.rs` | state, navigation, queue, sidebar, player bar, Now playing, shortcuts |
+| `app_account.rs` / `account.rs` | sign-in, synced library, account settings, Credential Manager |
+| `app_ai.rs` / `ident.rs` / `lrc.rs` | identifying songs on this PC, lyrics cache, the Whisper clip, LRC |
+| `app_local.rs` | On this PC: songs / albums / artists, web details |
+| `app_sound.rs` / `dsp.rs` | Sound & equalizer page; EQ, AutoEq and ReplayGain maths |
+| `app_cast.rs` / `cast/` | casting: discovery, Google Cast (CASTV2), DLNA (UPnP), MusicCast, LAN media server |
 | `pages.rs` / `ui.rs` | the pages; song rows, cards, shelves, menus |
 | `api.rs` / `model.rs` | the Aura HTTP API (`/v1`) and its JSON types |
 | `audio.rs` | decoder thread + WASAPI output (cpal), streaming over HTTP with seeking |

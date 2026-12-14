@@ -9,7 +9,7 @@ use rust_glass::prelude::*;
 use rust_glass::input::Key;
 use rust_glass::widgets::scroll::set_scroll_offset;
 
-use crate::api::Api;
+use crate::api::{Api, Session, SharedSession};
 use crate::art::ArtCache;
 use crate::audio::{Player, Snapshot, Source, Status};
 use crate::jobs::{Jobs, Msg};
@@ -21,10 +21,22 @@ use crate::palette::{FALLBACK, Palette};
 use crate::settings::Settings;
 use crate::ui::*;
 use crate::viz::{self, Analyser, Frame, Loopback, Tap};
+use account_ui::Extra;
 
 #[cfg(feature = "shot")]
 #[path = "demo.rs"]
 pub mod demo;
+pub(crate) use local_ui::{LocalAlbum, LocalArtist};
+#[path = "app_account.rs"]
+mod account_ui;
+#[path = "app_ai.rs"]
+mod ai_ui;
+#[path = "app_local.rs"]
+pub(crate) mod local_ui;
+#[path = "app_sound.rs"]
+mod sound_ui;
+#[path = "app_cast.rs"]
+mod cast_ui;
 
 pub const LABEL: &str = concat!(env!("CARGO_PKG_VERSION"), "-beta");
 
@@ -67,6 +79,12 @@ enum Tab {
 pub struct AuraApp {
     settings: Settings,
     api: Arc<Api>,
+    session: SharedSession,
+    session_seen: u64,
+    user: Option<User>,
+    server_cfg: Option<ServerConfig>,
+    /// UI state of the newer screens (accounts, AI, sound, casting, PC albums).
+    x: Extra,
     jobs: Jobs,
     art: ArtCache,
     lib: Library,
@@ -127,13 +145,19 @@ impl AuraApp {
         let tap = Arc::new(Tap::default());
         let player = Player::new(tap.clone(), jobs.wake.clone());
         player.set_volume(settings.volume);
-        let api = Arc::new(Api::new(&settings.server));
+        let session: SharedSession = Arc::new(parking_lot::Mutex::new(Session { refresh: crate::account::load_refresh(), ..Default::default() }));
+        let api = Arc::new(Api::new(&settings.server, session.clone()));
         let lib = Library::load();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
         let server_edit = settings.server.clone();
         let mut app = Self {
             settings,
             api,
+            session,
+            session_seen: 0,
+            user: None,
+            server_cfg: None,
+            x: Extra::default(),
             jobs,
             art: ArtCache::new(),
             lib,
@@ -179,10 +203,13 @@ impl AuraApp {
             frame_time: 0.0,
             demo_pos: None,
         };
+        app.x.idents = crate::ident::Store::load();
         app.load_home();
         if !app.lib.folders.is_empty() {
             app.rescan();
         }
+        app.boot_account();
+        app.apply_sound();
         app
     }
 
@@ -254,6 +281,18 @@ impl AuraApp {
             return;
         }
         self.ensure(&r);
+        match &r {
+            Route::MyPlaylist(id) => self.ensure_playlist_tracks(&id.clone()),
+            Route::LocalAlbum(key) => {
+                let (albums, _) = self.groups();
+                if let Some(a) = albums.iter().find(|a| &a.key == key) {
+                    let (artist, title) = (a.artist.clone(), a.title.clone());
+                    self.ensure_album_info(&artist, &title, key);
+                }
+            }
+            Route::LocalArtist(name) => self.ensure_artist_info(&name.clone()),
+            _ => {}
+        }
         let old = std::mem::replace(&mut self.route, r);
         self.back.push(old);
         if self.back.len() > 50 {
@@ -331,18 +370,30 @@ impl AuraApp {
             self.player.stop();
             return;
         };
-        let src = match &t.local_path {
-            Some(p) => Source::File(PathBuf::from(p)),
-            None => Source::Url(self.api.play_url(&t.id)),
-        };
-        self.player.load(src, 0.0, autoplay, t.duration_ms as f64 / 1000.0);
+        self.player.set_track_gain_db(crate::dsp::replay_gain_db(&self.settings.sound, t.file.as_deref()));
+        // Lyrics first, so a TV screen can get them with the song.
+        self.fetch_lyrics(&t);
+        if self.casting() {
+            self.player.stop();
+            self.cast_load(&t, 0.0, autoplay);
+        } else {
+            let src = match &t.local_path {
+                Some(p) => Source::File(PathBuf::from(p)),
+                None => Source::Url(self.api.play_url(&t.id)),
+            };
+            self.player.load(src, 0.0, autoplay, t.duration_ms as f64 / 1000.0);
+        }
         self.last_error = None;
         self.lib.played(&t);
-        self.fetch_lyrics(&t);
+        self.cloud_played(&t);
     }
 
     fn fetch_lyrics(&mut self, t: &Track) {
         if self.lyrics.contains_key(&t.id) {
+            return;
+        }
+        if t.is_local() {
+            self.local_lyrics(t, false, false);
             return;
         }
         self.lyrics.insert(t.id.clone(), Load::Loading);
@@ -366,14 +417,23 @@ impl AuraApp {
             self.queue.index = 0;
         } else {
             self.player.stop();
+            self.cast_cmd(crate::cast::Cmd::Pause);
             return;
         }
         self.play_current(true);
     }
 
+    fn seek_to(&mut self, t: f64) {
+        if self.casting() {
+            self.cast_cmd(crate::cast::Cmd::Seek(t));
+        } else {
+            self.player.seek(t);
+        }
+    }
+
     fn prev(&mut self) {
         if self.snap.position > 3.0 || self.queue.index == 0 {
-            self.player.seek(0.0);
+            self.seek_to(0.0);
             return;
         }
         self.queue.index -= 1;
@@ -381,6 +441,19 @@ impl AuraApp {
     }
 
     fn toggle(&mut self) {
+        if self.casting() {
+            match self.snap.status {
+                Status::Playing | Status::Loading => self.cast_cmd(crate::cast::Cmd::Pause),
+                Status::Paused if self.x.cast.as_ref().is_some_and(|c| c.status().state != crate::cast::State::Idle) => self.cast_cmd(crate::cast::Cmd::Play),
+                _ => {
+                    if let Some(t) = self.queue.current().cloned() {
+                        let at = self.snap.position;
+                        self.cast_load(&t, at, true);
+                    }
+                }
+            }
+            return;
+        }
         match self.snap.status {
             Status::Playing | Status::Loading => self.player.pause(),
             Status::Paused => self.player.play(),
@@ -461,10 +534,14 @@ impl AuraApp {
             }
             Action::ToggleLike(t) => {
                 let on = self.lib.toggle_like(&t);
+                self.cloud_like(&t, on);
                 ctx.toast(Some(Icon::Heart), if on { "Added to Liked Songs" } else { "Removed from Liked Songs" });
             }
             Action::Open(r) => self.go(r),
             Action::AddToPlaylist(pid, t) => {
+                if !self.cloud_playlist_add(ctx, &pid, &t) {
+                    return;
+                }
                 if let Some(i) = self.lib.playlists.iter().position(|p| p.id == pid) {
                     let title = self.lib.playlists[i].title.clone();
                     if self.lib.add_to_playlist(i, &t) {
@@ -485,6 +562,12 @@ impl AuraApp {
                 self.new_pl_open = true;
             }
             Action::DeletePlaylist(pid) => {
+                if self.route == Route::MyPlaylist(pid.clone()) {
+                    self.route = Route::Library;
+                }
+                if !self.cloud_playlist_delete(&pid) {
+                    return;
+                }
                 if let Some(i) = self.lib.playlists.iter().position(|p| p.id == pid) {
                     self.lib.delete_playlist(i);
                     if self.route == Route::MyPlaylist(pid) {
@@ -493,6 +576,9 @@ impl AuraApp {
                 }
             }
             Action::RemoveFromPlaylist(pid, tid) => {
+                if !self.cloud_playlist_remove(&pid, &tid) {
+                    return;
+                }
                 if let Some(i) = self.lib.playlists.iter().position(|p| p.id == pid) {
                     self.lib.remove_from_playlist(i, &tid);
                 }
@@ -517,7 +603,21 @@ impl AuraApp {
                     }
                 }
             }
-            Action::Seek(t) => self.player.seek(t),
+            Action::Seek(t) => self.seek_to(t),
+            Action::RenamePlaylist(pid) => {
+                let name = self.lib.playlists.iter().find(|p| p.id == pid).map(|p| p.title.clone()).unwrap_or_default();
+                self.x.rename_pl = Some((pid, name));
+            }
+            Action::Listen(t) => {
+                ctx.toast(Some(Icon::Flash), format!("Listening to “{}”…", t.title));
+                self.local_lyrics(&t, true, false);
+            }
+            Action::FindLyricsAgain(t) => {
+                self.x.idents.forget(&t.id);
+                self.local_lyrics(&t, false, true);
+            }
+            Action::OpenCast => self.open_cast_sheet(),
+            Action::SignIn => self.account_event(ctx, account_ui::AcctEv::SignIn),
             Action::AddFolder => {
                 #[cfg(windows)]
                 if let Some(p) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder() {
@@ -587,7 +687,7 @@ impl AuraApp {
                             let s = self.server_edit.trim().trim_end_matches('/').to_owned();
                             self.settings.server = s.clone();
                             self.settings.save();
-                            self.api = Arc::new(Api::new(&s));
+                            self.api = Arc::new(Api::new(&s, self.session.clone()));
                             self.albums.clear();
                             self.artists.clear();
                             self.playlists.clear();
@@ -602,6 +702,7 @@ impl AuraApp {
                     })
                 }
                 Msg::Toast(s) => ctx.toast(None, s),
+                Msg::Apply(f) => f(self, ctx),
             }
         }
         while let Ok(k) = self.media.rx.try_recv() {
@@ -621,6 +722,13 @@ impl AuraApp {
             crate::log::line(format!("song finished at {:.1}s of {:.1}s", self.snap.position, self.snap.duration));
             self.next(true);
             self.snap = self.player.snapshot();
+        }
+        if self.casting() {
+            self.cast_tick(ctx);
+        }
+        self.watch_session(ctx);
+        if self.route == Route::Sound {
+            self.eq_search_tick(ctx);
         }
         if self.snap.status == Status::Error && self.snap.error != self.last_error {
             self.last_error = self.snap.error.clone();
@@ -689,10 +797,13 @@ impl AuraApp {
             Route::Liked => 3,
             Route::Local => 4,
             Route::History => 5,
-            Route::Settings => 6,
+            Route::Settings | Route::Sound => 6,
+            Route::LocalAlbum(_) | Route::LocalArtist(_) => 4,
             Route::MyPlaylist(_) => usize::MAX,
         };
         let lib = &self.lib;
+        let who = self.user.as_ref().map(|u| (u.display_name.clone(), u.email.clone()));
+        let syncing = self.x.syncing;
         Panel::new("sidebar", r).corner(26.0).padding(12.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.space(6.0);
@@ -735,7 +846,7 @@ impl AuraApp {
                 ui.styled_text("PLAYLISTS", style(11.5, Weight::Bold), fg2);
             });
             ui.space(2.0);
-            let h = ui.available_height() - 46.0;
+            let h = ui.available_height() - 98.0;
             ScrollArea::new().id("side-playlists").height(h.max(40.0)).fade(0.0, 18.0).show(ui, |ui| {
                 ui.spacing = 2.0;
                 for p in &lib.playlists {
@@ -753,15 +864,59 @@ impl AuraApp {
                         acts.push(Action::Open(Route::MyPlaylist(p.id.clone())));
                     }
                     let pid = p.id.clone();
+                    let mut pick = None;
                     context_menu(ui.ctx, &rr, 200.0, |ui| {
+                        if ui.add(MenuItem::new("Rename").icon(Icon::Pencil)).clicked() {
+                            pick = Some(Action::RenamePlaylist(pid.clone()));
+                        }
                         if ui.add(MenuItem::new("Delete playlist").icon(Icon::Trash).destructive()).clicked() {
-                            acts.push(Action::DeletePlaylist(pid.clone()));
+                            pick = Some(Action::DeletePlaylist(pid.clone()));
                         }
                     });
+                    if let Some(a) = pick {
+                        ui.ctx.set_popup(rr.id.with("ctx"), false);
+                        acts.push(a);
+                    }
                 }
             });
             if ui.add(Button::new("New playlist").icon(Icon::Plus).plain().small()).clicked() {
                 acts.push(Action::NewPlaylist);
+            }
+            // Account.
+            let w = ui.available_width();
+            let ar = ui.allocate_response(vec2(w, 46.0), Sense::Click);
+            if ar.hovered {
+                let c = ui.surface.fill_color();
+                ui.painter().fill(ar.rect, Corner::Radius(14.0), c);
+            }
+            let dot = Rect::from_center_size(vec2(ar.rect.min.x + 22.0, ar.rect.center().y), vec2(30.0, 30.0));
+            let (fg, fg2) = (ui.surface.text_color(), ui.surface.secondary_color());
+            match &who {
+                Some((name, email)) => {
+                    let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "A".into());
+                    ui.painter().gradient(dot, Corner::Capsule, Color::hex(0xFF7A45), Color::hex(0x7A1FD6), vec2(1.0, 1.0));
+                    let l = ui.layout_text(&initial, &style(14.0, Weight::Bold));
+                    ui.painter().text(dot.center() - l.size / 2.0, &l, Color::WHITE);
+                    let n = ui.layout_text(name, &style(13.5, Weight::Semibold).wrap(w - 60.0));
+                    ui.painter().text(vec2(dot.max.x + 10.0, ar.rect.min.y + 6.0), &n, fg);
+                    let sub = if syncing { "Syncing…" } else { email.as_str() };
+                    let e = ui.layout_text(sub, &style(11.0, Weight::Regular).wrap(w - 60.0));
+                    ui.painter().text(vec2(dot.max.x + 10.0, ar.rect.min.y + 25.0), &e, fg2);
+                    if ar.clicked {
+                        acts.push(Action::Open(Route::Settings));
+                    }
+                }
+                None => {
+                    ui.painter().fill(dot, Corner::Capsule, Color::white(0.1));
+                    ui.painter().icon(dot.center(), 16.0, Icon::User, fg2);
+                    let n = ui.layout_text("Sign in", &style(13.5, Weight::Semibold));
+                    ui.painter().text(vec2(dot.max.x + 10.0, ar.rect.min.y + 6.0), &n, fg);
+                    let e = ui.layout_text("Sync with your phone", &style(11.0, Weight::Regular));
+                    ui.painter().text(vec2(dot.max.x + 10.0, ar.rect.min.y + 25.0), &e, fg2);
+                    if ar.clicked {
+                        acts.push(Action::SignIn);
+                    }
+                }
             }
         });
     }
@@ -772,6 +927,8 @@ impl AuraApp {
         let bottom = BAR_H + M * 2.0 + 12.0;
         let reset = std::mem::take(&mut self.reset_scroll);
         let route = self.route.clone();
+        let (lalbums, lartists) = self.groups();
+        let mut local_ev = None;
         let has_back = !self.back.is_empty();
         let now_id = self.queue.current().map(|t| t.id.clone());
         let playing = self.playing();
@@ -789,9 +946,11 @@ impl AuraApp {
         };
         let (albums, artists, playlists, genres) = (&self.albums, &self.artists, &self.playlists, &self.genres);
         let (home, search, query) = (&self.home, &self.search, &mut self.query);
+        let (ltab, lfilter, batch) = (&mut self.x.local_tab, &mut self.x.local_filter, self.x.batch.as_ref());
+        let (album_info, artist_info) = (&self.x.album_info, &self.x.artist_info);
         region(ctx, "page", r, |ui| {
             if reset {
-                for id in ["page", "liked", "local", "history", "myplaylist"] {
+                for id in ["page", "liked", "local", "history", "myplaylist", "local-albums", "local-artists", "sound"] {
                     set_scroll_offset(ui, id, Vec2::ZERO);
                 }
             }
@@ -818,17 +977,20 @@ impl AuraApp {
                     long(ui, &mut k, &mut go_back, "history", "Recently played", &format!("{} songs", t.len()), &t, None);
                 }
                 Route::MyPlaylist(id) => match k.lib.playlists.iter().find(|p| &p.id == id).cloned() {
-                    Some(p) => long(ui, &mut k, &mut go_back, "myplaylist", &p.title, &format!("Your playlist · {} songs", p.tracks.len()), &p.tracks, Some(&p.id)),
+                    Some(p) => {
+                        let sub = if p.remote { format!("Synced playlist · {} songs", p.len()) } else { format!("Playlist on this PC · {} songs", p.len()) };
+                        long(ui, &mut k, &mut go_back, "myplaylist", &p.title, &sub, &p.tracks, Some(&p.id));
+                    }
                     None => {
                         ui.space(40.0);
                         ui.label("This playlist was deleted.");
                     }
                 },
-                Route::Settings => {}
+                Route::Settings | Route::Sound => {}
                 Route::Local => {
                     ui.space(26.0);
                     back_btn(ui, &mut go_back);
-                    pages::local(ui, &mut k, scanning, bottom);
+                    local_ui::local_page(ui, &mut k, ltab, lfilter, &lalbums, &lartists, scanning, batch, &mut local_ev, bottom);
                 }
                 _ => {
                     ScrollArea::new().id("page").insets(26.0, bottom).fade(0.0, 30.0).show(ui, |ui| {
@@ -844,6 +1006,15 @@ impl AuraApp {
                                 pages::library(ui, &mut k);
                                 false
                             }
+                            Route::LocalAlbum(key) => {
+                                local_ui::local_album_page(ui, &mut k, lalbums.iter().find(|a| &a.key == key), album_info.get(key));
+                                false
+                            }
+                            Route::LocalArtist(name) => {
+                                let a = lartists.iter().find(|a| &a.name == name);
+                                local_ui::local_artist_page(ui, &mut k, a, &lalbums, artist_info.get(&name.to_lowercase()));
+                                false
+                            }
                             _ => false,
                         };
                     });
@@ -852,6 +1023,12 @@ impl AuraApp {
         });
         if route == Route::Settings {
             self.settings_page(ctx, r, bottom);
+        }
+        if route == Route::Sound {
+            self.sound_page(ctx, r, bottom);
+        }
+        if let Some(local_ui::LocalEv::FindLyrics) = local_ev {
+            self.find_all_lyrics(ctx);
         }
         if retry {
             self.retry();
@@ -874,10 +1051,22 @@ impl AuraApp {
         let note = self.server_note.clone();
         let edit = &mut self.server_edit;
         let local_n = self.lib.local.len();
+        let user = self.user.clone();
+        let syncing = self.x.syncing;
+        let mut acct_ev: Option<account_ui::AcctEv> = None;
+        let mut open_sound = false;
+        let mut open_cast = false;
+        let casting_to = self.x.cast.as_ref().map(|c| c.device.name.clone());
+        let features = self.server_cfg.as_ref().map(|c| c.features.clone());
+        let looked_up = self.x.idents.map.len();
+        let mut find_all = false;
+        let eq_on = st.sound.eq_enabled;
         region(ctx, "settings", r, |ui| {
             ScrollArea::new().id("settings").insets(26.0, bottom).show(ui, |ui| {
                 ui.vertical(760.0_f32.min(ui.available_width()), |ui| {
                     page_title(ui, "Settings");
+                    section_title(ui, "Account", None);
+                    account_ui::account_card(ui, user.as_ref(), syncing, &mut acct_ev);
                     section_title(ui, "Server", Some("The Aura backend the app talks to. Your PC app and your phone use the same one."));
                     ui.card(|ui| {
                         ui.add(TextEdit::new(edit).hint(crate::api::DEFAULT_SERVER).icon(Icon::Link));
@@ -932,10 +1121,45 @@ impl AuraApp {
                             }
                         });
                     });
+                    section_title(ui, "Songs on this PC — AI", Some("When a song's tags and file name aren't enough, your server can identify it (Groq AI) and find its lyrics."));
+                    ui.card(|ui| {
+                        if ui.add(Toggle::new(&mut st.ai_listen).label("Listen to identify songs (sends a 20-second clip)").tint(EMBER)).changed() {
+                            changed = true;
+                        }
+                        match &features {
+                            Some(f) if !f.ai => {
+                                ui.caption("This server has no AI key, so only tags and file names are used.");
+                            }
+                            Some(f) if !f.listen => {
+                                ui.caption("This server can't listen to clips (no Whisper access).");
+                            }
+                            _ => {}
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.add(Button::new("Find lyrics for all songs").icon(Icon::Flash).small()).clicked() {
+                                find_all = true;
+                            }
+                            ui.caption(&format!("{looked_up} songs looked up so far"));
+                        });
+                    });
                     section_title(ui, "Sound", None);
                     ui.card(|ui| {
                         ui.label(&format!("Output: {}", snap_dev.as_deref().unwrap_or("default device")));
                         ui.secondary("Aura follows the Windows default output device. Lossless files play bit-for-bit at the device's mix rate.");
+                        if ui.add(Button::new(if eq_on { "Sound & equalizer (EQ on)" } else { "Sound & equalizer" }).icon(Icon::Sliders).small()).clicked() {
+                            open_sound = true;
+                        }
+                    });
+                    section_title(ui, "Play on TVs & speakers", None);
+                    ui.card(|ui| {
+                        ui.secondary("Google Cast (Chromecast, Google TV, Nest) and DLNA receivers and speakers, including Yamaha MusicCast controls.");
+                        let label = match &casting_to {
+                            Some(n) => format!("Playing on {n} — change"),
+                            None => "Choose a TV, speaker or receiver".into(),
+                        };
+                        if ui.add(Button::new(&label).icon(Icon::Wifi).small()).clicked() {
+                            open_cast = true;
+                        }
                     });
                     section_title(ui, "About", None);
                     ui.card(|ui| {
@@ -950,7 +1174,7 @@ impl AuraApp {
         });
         if test {
             self.server_note = Some(Ok("Checking…".into()));
-            let api = Api::new(self.server_edit.trim());
+            let api = Api::new(self.server_edit.trim(), SharedSession::default());
             self.jobs.spawn(move || Some(Msg::ServerCheck(api.health())));
         }
         if changed {
@@ -966,6 +1190,18 @@ impl AuraApp {
         }
         if rescan {
             self.rescan();
+        }
+        if let Some(ev) = acct_ev {
+            self.account_event(ctx, ev);
+        }
+        if open_sound {
+            self.go(Route::Sound);
+        }
+        if open_cast {
+            self.open_cast_sheet();
+        }
+        if find_all {
+            self.find_all_lyrics(ctx);
         }
         if open_log {
             let p = crate::log::path();
@@ -992,12 +1228,16 @@ impl AuraApp {
         let (shuffle, repeat) = (self.queue.shuffle, self.queue.repeat);
         let mut ev = BarEv::default();
         let mut seek_v = pos;
-        let mut vol = self.settings.volume;
+        let casting_to = self.x.cast.as_ref().map(|c| c.device.name.clone());
+        let mut vol = self.cast_volume().unwrap_or(self.settings.volume);
         let liked = cur.as_ref().is_some_and(|t| self.lib.is_liked(&t.id));
         let art = cur.as_ref().and_then(|t| t.art_key(0)).and_then(|k| self.art.get(&self.jobs, &k));
         let now_open = self.now_open;
         let tab = self.tab;
-        let fmt = self.snap.format.clone().or_else(|| cur.as_ref().and_then(|t| t.format.clone()));
+        let fmt = match &casting_to {
+            Some(n) => Some(format!("PLAYING ON {}", n.to_uppercase())),
+            None => self.snap.format.clone().or_else(|| cur.as_ref().and_then(|t| t.format.clone())),
+        };
         let trunc = &mut self.trunc;
         Panel::new("bar", r).corner(28.0).padding(12.0).show(ctx, |ui| {
             let inner = ui.max_rect;
@@ -1096,7 +1336,14 @@ impl AuraApp {
                     ev.tab = Some(t);
                 }
             }
+            let cb = Rect::from_center_size(vec2(rx - vw - 64.0 - 3.0 * 40.0, ry), vec2(34.0, 34.0));
+            if glyph_btn(ui, "bar-cast", cb, Glyph::Cast, 17.0, if casting_to.is_some() { EMBER } else { fg2 }).clicked {
+                ev.cast = true;
+            }
         });
+        if ev.cast {
+            self.open_cast_sheet();
+        }
         // Apply.
         if ev.seek_held {
             self.seek_drag = Some(seek_v);
@@ -1104,13 +1351,22 @@ impl AuraApp {
             acts.push(Action::Seek(v as f64));
         }
         if ev.volume {
-            self.settings.volume = vol;
-            self.player.set_volume(vol);
+            if self.casting() {
+                self.cast_cmd(crate::cast::Cmd::Volume(vol));
+            } else {
+                self.settings.volume = vol;
+                self.player.set_volume(vol);
+            }
         }
         if ev.mute {
-            let v = if self.settings.volume > 0.0 { 0.0 } else { 0.8 };
-            self.settings.volume = v;
-            self.player.set_volume(v);
+            if self.casting() {
+                let v = if vol > 0.0 { 0.0 } else { 0.4 };
+                self.cast_cmd(crate::cast::Cmd::Volume(v));
+            } else {
+                let v = if self.settings.volume > 0.0 { 0.0 } else { 0.8 };
+                self.settings.volume = v;
+                self.player.set_volume(v);
+            }
         }
         if ev.toggle {
             self.toggle();
@@ -1203,6 +1459,9 @@ impl AuraApp {
             }
         }
         let pos = self.position();
+        let listening_now = self.x.listening.contains(&cur.id);
+        let ident_now = self.x.idents.map.get(&cur.id).cloned();
+        let listen_ok = self.server_cfg.as_ref().is_none_or(|c| c.features.listen);
         let lyr = self.lyrics.get(&cur.id);
         let queue = &self.queue;
         let mut close = false;
@@ -1273,7 +1532,10 @@ impl AuraApp {
             }
             let right = rect(body.min.x + colw + 48.0, body.min.y, body.width() - colw - 48.0, body.height());
             match tab {
-                Tab::Lyrics => lyrics_view(&mut ui, &mut k, right, lyr, pos),
+                Tab::Lyrics => {
+                    let local = cur.is_local().then(|| LocalLyr { track: &cur, listening: listening_now, ident: ident_now.as_ref(), can_listen: listen_ok });
+                    lyrics_view(&mut ui, &mut k, right, lyr, pos, local)
+                }
                 Tab::Queue => queue_view(&mut ui, &mut k, right, queue),
                 Tab::Visualizer => {}
             }
@@ -1309,17 +1571,21 @@ impl AuraApp {
         });
         if create {
             let title = if self.new_pl_name.trim().is_empty() { "My playlist".to_owned() } else { self.new_pl_name.trim().to_owned() };
-            let i = self.lib.new_playlist(&title);
-            if let Some(t) = self.new_pl_track.take() {
-                self.lib.add_to_playlist(i, &t);
-            }
+            let first = self.new_pl_track.take();
             self.new_pl_open = false;
-            ctx.toast(Some(Icon::Check), format!("Created {title}"));
+            self.create_playlist(ctx, title, first);
         }
+        self.account_dialogs(ctx);
+        self.cast_sheet(ctx);
     }
 
     fn shortcuts(&mut self, ctx: &mut Context) {
-        let typing = matches!(self.route, Route::Search | Route::Settings) || self.new_pl_open;
+        let typing = matches!(self.route, Route::Search | Route::Settings | Route::Sound | Route::Local)
+            || self.new_pl_open
+            || self.x.auth_open
+            || self.x.acct.is_some()
+            || self.x.rename_pl.is_some()
+            || self.x.cast_open;
         let keys = ctx.input.keys.clone();
         for (key, m) in keys {
             match key {
@@ -1343,7 +1609,7 @@ impl AuraApp {
     }
 }
 
-fn to_load<T>(r: Result<T, String>) -> Load<T> {
+pub(crate) fn to_load<T>(r: Result<T, String>) -> Load<T> {
     match r {
         Ok(v) => Load::Ready(v),
         Err(e) => Load::Failed(e),
@@ -1362,6 +1628,7 @@ struct BarEv {
     seek_held: bool,
     volume: bool,
     mute: bool,
+    cast: bool,
     tab: Option<Tab>,
 }
 
@@ -1374,6 +1641,7 @@ enum Glyph {
     Repeat(bool),
     Lyrics,
     Viz,
+    Cast,
 }
 
 fn glyph_btn(ui: &mut Ui, id: &str, r: Rect, g: Glyph, size: f32, color: Color) -> Response {
@@ -1418,6 +1686,15 @@ fn glyph_btn(ui: &mut Ui, id: &str, r: Rect, g: Glyph, size: f32, color: Color) 
                 p.fill(rect(c.x - s * 0.45, y - w / 2.0, lw, w), Corner::Capsule, color);
             }
         }
+        Glyph::Cast => {
+            // A screen with waves coming from its corner.
+            let scr = Rect::from_center_size(c + vec2(s * 0.05, -s * 0.05), vec2(s * 0.9, s * 0.68));
+            p.stroke(scr, Corner::Radius(s * 0.1), w, color);
+            let o = vec2(scr.min.x, scr.max.y);
+            p.arc(o, s * 0.22, w, -std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2, color, color);
+            p.arc(o, s * 0.42, w, -std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2, color, color);
+            p.fill(Rect::from_center_size(o, vec2(w * 1.6, w * 1.6)), Corner::Capsule, color);
+        }
         Glyph::Viz => {
             for (i, f) in [0.45f32, 0.9, 0.65, 1.0, 0.4].iter().enumerate() {
                 let x = c.x - s * 0.44 + i as f32 * s * 0.22;
@@ -1454,19 +1731,58 @@ fn play_btn(ui: &mut Ui, id: &str, r: Rect, playing: bool, loading: bool) -> Res
 
 /* ───────────── Lyrics and queue ───────────── */
 
-fn lyrics_view(ui: &mut Ui, k: &mut Kit, area: Rect, lyr: Option<&Load<Option<Lyrics>>>, pos: f64) {
+/// Extra state for a song on this PC (AI identification).
+struct LocalLyr<'a> {
+    track: &'a Track,
+    listening: bool,
+    ident: Option<&'a Ident>,
+    can_listen: bool,
+}
+
+fn lyrics_view(ui: &mut Ui, k: &mut Kit, area: Rect, lyr: Option<&Load<Option<Lyrics>>>, pos: f64, local: Option<LocalLyr>) {
     let msg = |ui: &mut Ui, s: &str| {
         let l = ui.layout_text(s, &style(20.0, Weight::Semibold).wrap(area.width()));
         ui.painter().text(vec2(area.min.x, area.min.y + 40.0), &l, Color::white(0.6));
+        l.size.y
+    };
+    // Songs on this PC without lyrics: offer the AI.
+    let missing = |ui: &mut Ui, k: &mut Kit, text: &str| {
+        let h = msg(ui, text);
+        let Some(l) = &local else { return };
+        if l.listening {
+            let t = ui.layout_text("Listening — sending a 20-second clip to your server…", &style(14.0, Weight::Medium));
+            ui.painter().text(vec2(area.min.x, area.min.y + 52.0 + h), &t, EMBER);
+            return;
+        }
+        if let Some(m) = l.ident.and_then(|i| i.matched.as_ref()) {
+            let src = if m.source == "audio" { "by listening" } else if m.source == "ai" { "by AI" } else { "from tags" };
+            let t = ui.layout_text(&format!("Identified as “{}” — {} ({src})", m.title, m.artist), &style(14.0, Weight::Regular).wrap(area.width()));
+            ui.painter().text(vec2(area.min.x, area.min.y + 52.0 + h), &t, Color::white(0.55));
+        }
+        ui.in_rect("lyr-ai", rect(area.min.x, area.min.y + 84.0 + h, area.width(), 44.0), |ui| {
+            ui.horizontal(|ui| {
+                if l.can_listen && !l.ident.is_some_and(|i| i.listened) && ui.add(Button::new("Listen to identify it (AI)").icon(Icon::Flash).prominent()).clicked() {
+                    k.acts.push(Action::Listen(l.track.clone()));
+                }
+                if ui.add(Button::new("Search again")).clicked() {
+                    k.acts.push(Action::FindLyricsAgain(l.track.clone()));
+                }
+            });
+        });
     };
     let ly = match lyr {
-        None | Some(Load::Loading) => return msg(ui, "Finding lyrics…"),
-        Some(Load::Failed(e)) => return msg(ui, &format!("Lyrics aren't available ({e}).")),
-        Some(Load::Ready(None)) => return msg(ui, "No lyrics for this song."),
+        None | Some(Load::Loading) => {
+            let busy = local.as_ref().is_some_and(|l| l.listening);
+            msg(ui, if busy { "Listening to the song…" } else { "Finding lyrics…" });
+            return;
+        }
+        Some(Load::Failed(e)) => return missing(ui, k, &format!("Lyrics aren't available ({e}).")),
+        Some(Load::Ready(None)) => return missing(ui, k, "No lyrics for this song."),
         Some(Load::Ready(Some(l))) => l,
     };
     if ly.instrumental {
-        return msg(ui, "♪ Instrumental");
+        msg(ui, "♪ Instrumental");
+        return;
     }
     let st = style(28.0, Weight::Bold).wrap(area.width().min(760.0));
     if let Some(lines) = ly.synced.as_ref().filter(|l| !l.is_empty()) {
@@ -1520,7 +1836,7 @@ fn lyrics_view(ui: &mut Ui, k: &mut Kit, area: Rect, lyr: Option<&Load<Option<Ly
             });
         });
     } else {
-        msg(ui, "No lyrics for this song.");
+        missing(ui, k, "No lyrics for this song.");
     }
 }
 
@@ -1608,6 +1924,7 @@ impl App for AuraApp {
         if ctx.time - self.save_at > 3.0 {
             self.save_at = ctx.time;
             self.lib.save_if_dirty();
+            self.x.idents.save_if_dirty();
         }
         if ctx.time - self.media_at > 1.0 {
             self.media_at = ctx.time;

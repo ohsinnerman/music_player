@@ -35,6 +35,13 @@ pub enum Action {
     Rescan,
     NewPlaylist,
     DeletePlaylist(String),
+    RenamePlaylist(String),
+    /// Send a clip of a song on this PC to be identified (AI).
+    Listen(Track),
+    /// Look the song up again (after fixing its tags, say).
+    FindLyricsAgain(Track),
+    OpenCast,
+    SignIn,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +58,9 @@ pub enum Route {
     Genre(String),
     MyPlaylist(String),
     Settings,
+    Sound,
+    LocalAlbum(String),
+    LocalArtist(String),
 }
 
 /// What every page and widget needs besides the `Ui`.

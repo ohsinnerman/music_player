@@ -15,11 +15,52 @@ pub struct Settings {
     pub reduce_motion: bool,
     /// Last window size in points.
     pub window: (f32, f32),
+    /// Let the server listen to a 20 s clip (Whisper, on your server's Groq key) when a song on
+    /// this PC can't be identified from its tags and name.
+    pub ai_listen: bool,
+    pub sound: Sound,
+    /// Google Cast app id of Aura's TV screen (empty = the standard receiver).
+    pub tv_app_id: String,
+    pub recent_searches: Vec<String>,
+}
+
+/// Equalizer and loudness, applied live in the output stage.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Sound {
+    /// "off" | "track" | "album"
+    pub replay_gain: String,
+    /// Added to the ReplayGain value (dB).
+    pub preamp_db: f32,
+    /// Used when ReplayGain is on but the song has no tags (dB).
+    pub no_tag_db: f32,
+    pub prevent_clip: bool,
+    pub eq_enabled: bool,
+    pub bands: [f32; 10],
+    pub preset: Option<String>,
+    pub headphone: Option<crate::model::HeadphoneProfile>,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self { replay_gain: "off".into(), preamp_db: 0.0, no_tag_db: 0.0, prevent_clip: true, eq_enabled: false, bands: [0.0; 10], preset: Some("flat".into()), headphone: None }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { server: crate::api::DEFAULT_SERVER.into(), volume: 0.8, glass_tint: 0.3, art_wallpaper: true, reduce_motion: false, window: (1320.0, 860.0) }
+        Self {
+            server: crate::api::DEFAULT_SERVER.into(),
+            volume: 0.8,
+            glass_tint: 0.3,
+            art_wallpaper: true,
+            reduce_motion: false,
+            window: (1320.0, 860.0),
+            ai_listen: true,
+            sound: Sound::default(),
+            tv_app_id: String::new(),
+            recent_searches: Vec::new(),
+        }
     }
 }
 

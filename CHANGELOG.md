@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.0-beta — 2026-12-14
+
+Aura for Windows catches up with the phone app.
+
+- **Accounts:** sign in or create an account (Credential Manager keeps the sign-in). Likes,
+  playlists and recently played sync with the phone; what you liked or made before signing in
+  moves into the account; songs on this PC stay on this PC. Rename and delete synced playlists,
+  change name / password, sign out (here or everywhere), delete the account.
+- **AI for songs on this PC:** lyrics from a `.lrc` file or the file's LYRICS tag first, then the
+  server's `/identify` (tags + file name → LRCLIB, Groq AI when names are messy), then — if
+  allowed — a 20-second clip to `/identify/audio` (Whisper). Real titles/artists fill in what
+  untagged files lack. "Listen to identify it" and "Search again" in Now playing; "Find lyrics for
+  all songs" works through the library gently. Results are cached.
+- **On this PC:** Songs / Albums / Artists with a filter; album and artist pages with track
+  numbers and details from the web (`/enrich`: summary, genres, label, artist photo, fans).
+- **Sound & equalizer:** 10-band EQ with draggable bands, the response curve and presets; AutoEq
+  headphone correction (search your headphones); ReplayGain track/album with preamp, untagged-song
+  gain and clipping protection. The same RBJ filters as the phone, applied live.
+- **Play on TVs & speakers:** Google Cast (Aura's TV screen with lyrics and colours, or the
+  standard screen) and DLNA renderers, found automatically; Yamaha MusicCast power / input / sound
+  program / volume. Songs on this PC are served from the PC with seeking; the queue, seek and
+  volume follow the TV.
+- Tested against the real backend locally (accounts end to end) and against a pretend Chromecast
+  and DLNA renderer.
+
 ## 1.2.9-beta — 2026-12-14
 
 Windows app fixes from the first run on a real PC.

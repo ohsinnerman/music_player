@@ -67,6 +67,43 @@ pub struct Track {
     /// For local files: "FLAC 24/96" etc., from the tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// More from a local file's tags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<Box<FileInfo>>,
+}
+
+/// Tags of a song on this PC that the catalogue model has no place for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileInfo {
+    #[serde(default)]
+    pub track_no: Option<u32>,
+    #[serde(default)]
+    pub disc_no: Option<u32>,
+    #[serde(default)]
+    pub album_artist: Option<String>,
+    #[serde(default)]
+    pub year: Option<String>,
+    /// ReplayGain (dB) and peaks (linear).
+    #[serde(default)]
+    pub rg_track: Option<f32>,
+    #[serde(default)]
+    pub rg_album: Option<f32>,
+    #[serde(default)]
+    pub rg_track_peak: Option<f32>,
+    #[serde(default)]
+    pub rg_album_peak: Option<f32>,
+    /// The tags had no title or no artist (the name came from the file name or the AI).
+    #[serde(default)]
+    pub untagged: bool,
+    /// The title / artist shown came from the file name, not the tags.
+    #[serde(default)]
+    pub title_from_name: bool,
+    #[serde(default)]
+    pub artist_from_name: bool,
+    /// File name, for identification.
+    #[serde(default)]
+    pub file_name: String,
 }
 
 fn full() -> String {
@@ -217,14 +254,14 @@ pub struct GenrePage {
     pub tracks: Vec<Track>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricLine {
     pub time_ms: f64,
     pub text: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Lyrics {
     #[serde(default)]
     pub synced: Option<Vec<LyricLine>>,
@@ -232,6 +269,193 @@ pub struct Lyrics {
     pub plain: Option<String>,
     #[serde(default)]
     pub instrumental: bool,
+}
+
+/* ───────────── Accounts ───────────── */
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthPayload {
+    #[serde(default)]
+    pub user: Option<User>,
+    pub access_token: String,
+    pub refresh_token: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Features {
+    #[serde(default)]
+    pub identify: bool,
+    #[serde(default)]
+    pub ai: bool,
+    #[serde(default)]
+    pub listen: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ServerConfig {
+    #[serde(default)]
+    pub registration: bool,
+    #[serde(default)]
+    pub features: Features,
+}
+
+/// A playlist stored in the user's account (`/me/playlists`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountPlaylist {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub track_count: Option<usize>,
+    #[serde(default)]
+    pub tracks: Option<Vec<Track>>,
+    #[serde(default)]
+    pub artwork: Artwork,
+}
+
+/* ───────────── AI identification ───────────── */
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongMatch {
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub duration_sec: Option<f64>,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AiUse {
+    #[serde(default)]
+    pub used: bool,
+    #[serde(default)]
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identification {
+    #[serde(default)]
+    pub r#match: Option<SongMatch>,
+    #[serde(default)]
+    pub lyrics: Option<Lyrics>,
+    #[serde(default)]
+    pub ai: AiUse,
+    #[serde(default)]
+    pub can_listen: bool,
+    #[serde(default)]
+    pub transcript: Option<String>,
+}
+
+/// What we know about a file's identity (kept between runs).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Ident {
+    /// "found" | "nolyrics" | "error"
+    pub status: String,
+    #[serde(default)]
+    pub matched: Option<SongMatch>,
+    #[serde(default)]
+    pub can_listen: bool,
+    #[serde(default)]
+    pub listened: bool,
+    /// Unix seconds.
+    #[serde(default)]
+    pub at: u64,
+}
+
+/* ───────────── Web details for songs on this PC ───────────── */
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SummarySource {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumInfo {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub year: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub summary_source: Option<SummarySource>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub fans: Option<u64>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub summary_source: Option<SummarySource>,
+}
+
+/* ───────────── Headphone EQ (AutoEq) ───────────── */
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EqFilter {
+    /// "PK" | "LSC" | "HSC"
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub fc: f64,
+    pub gain_db: f64,
+    pub q: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadphoneProfile {
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub rig: Option<String>,
+    pub path: String,
+    #[serde(default)]
+    pub preamp_db: f64,
+    #[serde(default)]
+    pub filters: Vec<EqFilter>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

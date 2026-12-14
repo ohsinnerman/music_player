@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use lofty::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AlbumRef, Artwork, NamedRef, Track};
+use lofty::tag::ItemKey;
+
+use crate::model::{AccountPlaylist, AlbumRef, Artwork, FileInfo, Lyrics, NamedRef, Track};
 
 pub const AUDIO_EXT: &[&str] = &["flac", "mp3", "m4a", "aac", "alac", "wav", "aif", "aiff", "ogg", "oga", "mp4", "caf"];
 
@@ -18,6 +20,36 @@ pub struct UserPlaylist {
     pub title: String,
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// Stored in the account (synced) rather than on this PC.
+    #[serde(default)]
+    pub remote: bool,
+    /// Song count when the tracks haven't been fetched yet (account playlists).
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub loaded: bool,
+}
+
+impl UserPlaylist {
+    pub fn len(&self) -> usize {
+        if self.loaded || !self.remote { self.tracks.len() } else { self.count }
+    }
+
+    pub fn from_account(p: AccountPlaylist) -> Self {
+        let loaded = p.tracks.is_some();
+        let tracks = p.tracks.unwrap_or_default();
+        let count = p.track_count.unwrap_or(tracks.len());
+        UserPlaylist { id: p.id, title: p.title, tracks, remote: true, count, loaded }
+    }
+}
+
+/// The account's copy of likes and playlists, cached so a signed-in start is instant.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct CloudCache {
+    #[serde(default)]
+    liked: Vec<Track>,
+    #[serde(default)]
+    playlists: Vec<UserPlaylist>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -37,6 +69,12 @@ pub struct Library {
     liked_ids: HashSet<String>,
     #[serde(skip)]
     dirty: bool,
+    /// Signed in: likes and playlists (except songs on this PC) live in the account.
+    #[serde(skip)]
+    pub cloud: bool,
+    /// Bumped when the songs on this PC change (scan, AI names), to regroup albums/artists.
+    #[serde(skip)]
+    pub generation: u64,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -48,23 +86,126 @@ pub fn data_dir() -> PathBuf {
 impl Library {
     pub fn load() -> Self {
         let mut lib: Library = std::fs::read(data_dir().join("library.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        lib.liked_ids = lib.liked.iter().map(|t| t.id.clone()).collect();
+        lib.reindex();
         lib
     }
 
-    /// Writes when something changed (called every few seconds and on exit).
+    /// Writes when something changed (called every few seconds and on exit). Signed in, the
+    /// account's likes/playlists go to a separate cache and library.json keeps only this PC's.
     pub fn save_if_dirty(&mut self) {
         if !self.dirty {
             return;
         }
         self.dirty = false;
-        if let Ok(b) = serde_json::to_vec(self) {
-            let p = data_dir().join("library.json");
+        let write = |name: &str, b: Vec<u8>| {
+            let p = data_dir().join(name);
             let tmp = p.with_extension("json.tmp");
             if std::fs::write(&tmp, b).is_ok() {
                 let _ = std::fs::rename(tmp, p);
             }
+        };
+        if self.cloud {
+            let own = serde_json::json!({
+                "liked": self.liked.iter().filter(|t| t.is_local()).collect::<Vec<_>>(),
+                "playlists": self.playlists.iter().filter(|p| !p.remote).collect::<Vec<_>>(),
+                "history": self.history,
+                "folders": self.folders,
+                "local": self.local,
+            });
+            write("library.json", serde_json::to_vec(&own).unwrap_or_default());
+            let cache = CloudCache {
+                liked: self.liked.iter().filter(|t| !t.is_local()).cloned().collect(),
+                playlists: self.playlists.iter().filter(|p| p.remote).cloned().collect(),
+            };
+            write("cloud.json", serde_json::to_vec(&cache).unwrap_or_default());
+        } else if let Ok(b) = serde_json::to_vec(self) {
+            write("library.json", b);
         }
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn reindex(&mut self) {
+        self.liked_ids = self.liked.iter().map(|t| t.id.clone()).collect();
+    }
+
+    /// Signed in: show the account's likes and playlists (next to this PC's songs).
+    /// `fresh` is the account's current copy; `None` uses the cache from last time.
+    pub fn enter_cloud(&mut self, fresh: Option<(Vec<Track>, Vec<UserPlaylist>, Vec<Track>)>) {
+        let (liked, playlists, history) = match fresh {
+            Some(f) => f,
+            None => {
+                let c: CloudCache = std::fs::read(data_dir().join("cloud.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                (c.liked, c.playlists, vec![])
+            }
+        };
+        self.cloud = true;
+        let mut l: Vec<Track> = self.liked.iter().filter(|t| t.is_local()).cloned().collect();
+        l.extend(liked);
+        self.liked = l;
+        self.playlists.retain(|p| !p.remote);
+        // Account playlists first; anything still only on this PC stays below.
+        let mut p = playlists;
+        p.append(&mut self.playlists);
+        self.playlists = p;
+        for t in history.into_iter().rev() {
+            if !self.history.iter().any(|x| x.id == t.id) {
+                self.history.push(t);
+            }
+        }
+        self.history.truncate(200);
+        self.reindex();
+        self.dirty = true;
+    }
+
+    /// Signed out: keep this PC's songs, drop the account's copy.
+    pub fn leave_cloud(&mut self) {
+        self.cloud = false;
+        self.liked.retain(|t| t.is_local());
+        self.playlists.retain(|p| !p.remote);
+        let _ = std::fs::remove_file(data_dir().join("cloud.json"));
+        self.reindex();
+        self.dirty = true;
+    }
+
+    /// Replaces (or adds) an account playlist with the server's copy.
+    pub fn put_remote_playlist(&mut self, p: UserPlaylist) {
+        match self.playlists.iter_mut().find(|x| x.id == p.id) {
+            Some(x) => *x = p,
+            None => self.playlists.insert(0, p),
+        }
+        self.dirty = true;
+    }
+
+    /// Applies what the AI learned about a song on this PC (only where its own tags were empty).
+    pub fn patch_local(&mut self, id: &str, title: &str, artist: &str, album: Option<&str>) -> Option<Track> {
+        let mut out = None;
+        for list in [&mut self.local, &mut self.liked, &mut self.history] {
+            for t in list.iter_mut().filter(|t| t.id == id) {
+                t.title = title.to_owned();
+                if !artist.is_empty() {
+                    t.artists = vec![NamedRef { id: String::new(), name: artist.to_owned() }];
+                }
+                if t.album.is_none()
+                    && let Some(a) = album
+                {
+                    t.album = Some(AlbumRef { id: String::new(), title: a.to_owned() });
+                }
+                out = Some(t.clone());
+            }
+        }
+        for p in self.playlists.iter_mut() {
+            for t in p.tracks.iter_mut().filter(|t| t.id == id) {
+                if let Some(o) = &out {
+                    *t = o.clone();
+                }
+            }
+        }
+        self.dirty = true;
+        self.generation += 1;
+        out
     }
 
     pub fn is_liked(&self, id: &str) -> bool {
@@ -93,7 +234,7 @@ impl Library {
 
     pub fn new_playlist(&mut self, title: &str) -> usize {
         let id = format!("pl-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
-        self.playlists.push(UserPlaylist { id, title: title.to_owned(), tracks: vec![] });
+        self.playlists.push(UserPlaylist { id, title: title.to_owned(), ..Default::default() });
         self.dirty = true;
         self.playlists.len() - 1
     }
@@ -142,6 +283,7 @@ impl Library {
 
     pub fn set_local(&mut self, tracks: Vec<Track>) {
         self.local = tracks;
+        self.generation += 1;
         self.dirty = true;
     }
 }
@@ -181,6 +323,7 @@ pub fn scan(folders: &[String]) -> (Vec<Track>, Vec<String>) {
 pub fn read_file(p: &Path) -> Option<Track> {
     let stem = p.file_stem()?.to_string_lossy().to_string();
     let (mut title, mut artist, mut album) = (None, None, None);
+    let mut info = FileInfo { file_name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), ..Default::default() };
     let mut duration_ms = 0u64;
     let mut format = p.extension().map(|e| e.to_string_lossy().to_uppercase());
     if let Ok(tf) = lofty::read_from_path(p) {
@@ -198,8 +341,20 @@ pub fn read_file(p: &Path) -> Option<Track> {
             title = tag.title().map(|s| s.to_string()).filter(|s| !s.trim().is_empty());
             artist = tag.artist().map(|s| s.to_string()).filter(|s| !s.trim().is_empty());
             album = tag.album().map(|s| s.to_string()).filter(|s| !s.trim().is_empty());
+            info.track_no = tag.track();
+            info.disc_no = tag.disk();
+            info.year = tag.year().map(|y| y.to_string()).filter(|y| y != "0");
+            let txt = |k: ItemKey| tag.get_string(&k).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+            info.album_artist = txt(ItemKey::AlbumArtist);
+            info.rg_track = txt(ItemKey::ReplayGainTrackGain).and_then(|s| parse_db(&s));
+            info.rg_album = txt(ItemKey::ReplayGainAlbumGain).and_then(|s| parse_db(&s));
+            info.rg_track_peak = txt(ItemKey::ReplayGainTrackPeak).and_then(|s| s.parse().ok());
+            info.rg_album_peak = txt(ItemKey::ReplayGainAlbumPeak).and_then(|s| s.parse().ok());
         }
     }
+    info.untagged = title.is_none() || artist.is_none();
+    info.title_from_name = title.is_none();
+    info.artist_from_name = artist.is_none();
     // "Artist - Title" file names when there are no tags.
     if title.is_none() {
         if let Some((a, t)) = stem.split_once(" - ") {
@@ -224,7 +379,31 @@ pub fn read_file(p: &Path) -> Option<Track> {
         genre: None,
         local_path: Some(path),
         format,
+        file: Some(Box::new(info)),
     })
+}
+
+/// "-6.54 dB" → -6.54
+fn parse_db(s: &str) -> Option<f32> {
+    s.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace()).trim().parse().ok()
+}
+
+/// Lyrics that come with the file: a .lrc next to it, or a LYRICS / USLT tag.
+pub fn file_lyrics(p: &Path) -> Option<Lyrics> {
+    if let Ok(s) = std::fs::read_to_string(p.with_extension("lrc")) {
+        if let Some(l) = crate::lrc::parse(&s) {
+            return Some(l);
+        }
+    }
+    let tf = lofty::read_from_path(p).ok()?;
+    for tag in tf.tags() {
+        for k in [ItemKey::Lyrics, ItemKey::Unknown("UNSYNCEDLYRICS".into())] {
+            if let Some(s) = tag.get_string(&k).filter(|s| !s.trim().is_empty()) {
+                return crate::lrc::parse(s);
+            }
+        }
+    }
+    None
 }
 
 fn khz(r: u32) -> String {

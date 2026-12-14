@@ -1,7 +1,7 @@
 [package]
 name = "aura-desktop"
 # Kept in step with mobile/version.json (see CLAUDE.md).
-version = "1.2.9"
+version = "1.3.0"
 edition = "2024"
 description = "Aura for Windows: the Aura music player in Rust with liquid glass"
 license = "UNLICENSED"
@@ -29,6 +29,9 @@ walkdir = "2"
 dirs = "6"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
+# Casting: Chromecast TLS (self-signed) and mDNS discovery.
+native-tls = "0.2"
+mdns-sd = "0.13"
 
 [features]
 # Headless screenshots of the UI with demo content (development only).
@@ -39,6 +42,8 @@ shot = []
 souvlaki = "0.8"
 # Native "pick a folder" dialog.
 rfd = "0.15"
+# Refresh token in Windows Credential Manager.
+keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

@@ -53,8 +53,9 @@ Full details, local builds and signing: [docs/BUILD_APK.md](docs/BUILD_APK.md).
 ## Aura for Windows
 
 A native Rust app with real Liquid Glass, talking to the same server: home, search, albums, artists,
-playlists, your own music folders, synced lyrics, queue and the dot visualizer (it can follow anything
-your PC plays). Download `aura-desktop-….exe` from the newest `v…` pre-release — see
+playlists, your account (synced with the phone), your own music folders with AI identification and
+lyrics, the equalizer with headphone correction, casting to TVs and speakers, synced lyrics, queue
+and the dot visualizer (it can follow anything your PC plays). Download `aura-desktop-….exe` from the newest `v…` pre-release — see
 [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ![Aura for Windows](docs/screenshots/desktop-home.jpg)

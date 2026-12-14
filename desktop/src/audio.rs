@@ -80,6 +80,11 @@ struct Shared {
     stream_error: AtomicBool,
     /// Callbacks that found the queue empty mid-song (logged per song).
     underruns: AtomicU64,
+    /// Equalizer settings (bumped `eq_ver` tells the callback to pick them up).
+    eq: Mutex<crate::dsp::Config>,
+    eq_ver: AtomicU64,
+    /// ReplayGain for the playing song, linear (f32 bits).
+    track_gain: AtomicU32,
     state: Mutex<State>,
     tap: Arc<Tap>,
     wake: Wake,
@@ -107,6 +112,9 @@ impl Player {
             seek_req: Mutex::new(None),
             stream_error: AtomicBool::new(false),
             underruns: AtomicU64::new(0),
+            eq: Mutex::new(crate::dsp::Config::default()),
+            eq_ver: AtomicU64::new(0),
+            track_gain: AtomicU32::new(1.0f32.to_bits()),
             state: Mutex::new(State { status: Status::Idle, duration: 0.0, format: None, error: None, ended: 0, device: None }),
             tap,
             wake,
@@ -182,6 +190,18 @@ impl Player {
         *self.s.base.lock() = t;
         self.s.decoder_done.store(false, Ordering::SeqCst);
     }
+    /// Equalizer, applied live.
+    pub fn set_eq(&self, cfg: crate::dsp::Config) {
+        *self.s.eq.lock() = cfg;
+        self.s.eq_ver.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// ReplayGain for the song that's playing (dB).
+    pub fn set_track_gain_db(&self, db: f64) {
+        let g = 10f64.powf(db.clamp(-30.0, 15.0) / 20.0) as f32;
+        self.s.track_gain.store(g.to_bits(), Ordering::SeqCst);
+    }
+
     pub fn set_volume(&self, v: f32) {
         self.s.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
@@ -280,6 +300,9 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
     let ch = config.channels as usize;
     let err_s = s.clone();
     let mut mono = Vec::<f32>::with_capacity(4096);
+    let mut eq = crate::dsp::Chain::new();
+    let mut eq_seen = u64::MAX;
+    let rate = config.sample_rate.0 as f64;
     device
         .build_output_stream(
             config,
@@ -292,6 +315,12 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
                 }
                 let v = f32::from_bits(s.volume.load(Ordering::Relaxed));
                 let gain = v * v; // perceptual curve
+                let tg = f32::from_bits(s.track_gain.load(Ordering::Relaxed));
+                let ver = s.eq_ver.load(Ordering::Relaxed);
+                if ver != eq_seen {
+                    eq_seen = ver;
+                    eq.update(&s.eq.lock(), rate);
+                }
                 let mut played = 0u64;
                 mono.clear();
                 mono.reserve(frames);
@@ -303,8 +332,9 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
                         for f in 0..frames {
                             let o = f * ch;
                             if q.len() >= 2 {
-                                let l = q.pop_front().unwrap_or(0.0);
-                                let r = q.pop_front().unwrap_or(0.0);
+                                let l = q.pop_front().unwrap_or(0.0) * tg;
+                                let r = q.pop_front().unwrap_or(0.0) * tg;
+                                let (l, r) = eq.process(l, r);
                                 if ch == 1 {
                                     data[o] = T::from_sample((l + r) * 0.5 * gain);
                                 } else {

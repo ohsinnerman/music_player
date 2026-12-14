@@ -22,6 +22,8 @@ pub enum Msg {
     LocalScan(Vec<Track>, Vec<String>),
     ServerCheck(Result<(), String>),
     Toast(String),
+    /// Finish a job on the UI thread with full access to the app.
+    Apply(Box<dyn FnOnce(&mut crate::app::AuraApp, &mut rust_glass::Context) + Send>),
 }
 
 type Job = Box<dyn FnOnce() -> Option<Msg> + Send>;
@@ -37,6 +39,19 @@ impl Wake {
         if let Some(w) = self.0.lock().as_ref() {
             w.wake();
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct Poster {
+    tx: Sender<Msg>,
+    wake: Wake,
+}
+
+impl Poster {
+    pub fn post(&self, m: Msg) {
+        let _ = self.tx.send(m);
+        self.wake.wake();
     }
 }
 
@@ -64,6 +79,10 @@ impl Jobs {
     /// Artwork downloads / decodes (their own pool so covers never queue behind slow API calls).
     pub fn spawn_image(&self, f: impl FnOnce() -> Option<Msg> + Send + 'static) {
         let _ = self.img.send(Box::new(f));
+    }
+    /// A cheap handle a long-running worker can use to report progress.
+    pub fn poster(&self) -> Poster {
+        Poster { tx: self.out_tx.clone(), wake: self.wake.clone() }
     }
     pub fn post(&self, m: Msg) {
         let _ = self.out_tx.send(m);

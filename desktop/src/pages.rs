@@ -315,9 +315,9 @@ pub fn library(ui: &mut Ui, k: &mut Kit) {
     if k.lib.playlists.is_empty() {
         ui.secondary("No playlists yet. Right-click any song → New playlist with this song.");
     }
-    let pls: Vec<(String, String, usize, Option<String>)> =
-        k.lib.playlists.iter().map(|p| (p.id.clone(), p.title.clone(), p.tracks.len(), p.tracks.first().and_then(|t| t.art_key(1)))).collect();
-    for (id, title, n, art) in pls {
+    let pls: Vec<(String, String, usize, Option<String>, bool)> =
+        k.lib.playlists.iter().map(|p| (p.id.clone(), p.title.clone(), p.len(), p.tracks.first().and_then(|t| t.art_key(1)), p.remote)).collect();
+    for (id, title, n, art, remote) in pls {
         let r = ui.allocate_response(vec2(w, 64.0), Sense::Click);
         if r.hovered {
             let f = ui.surface.fill_color();
@@ -326,7 +326,7 @@ pub fn library(ui: &mut Ui, k: &mut Kit) {
         cover(ui, k, art.as_deref(), rect(r.rect.min.x + 8.0, r.rect.min.y + 8.0, 48.0, 48.0), Corner::Radius(8.0));
         let (fg, fg2) = (ui.surface.text_color(), ui.surface.secondary_color());
         text(ui, k, vec2(r.rect.min.x + 68.0, r.rect.min.y + 13.0), &title, &style(15.0, Weight::Semibold), fg, w - 90.0);
-        text(ui, k, vec2(r.rect.min.x + 68.0, r.rect.min.y + 34.0), &format!("Playlist · {n} songs"), &style(12.5, Weight::Regular), fg2, w - 90.0);
+        text(ui, k, vec2(r.rect.min.x + 68.0, r.rect.min.y + 34.0), &format!("{} · {n} songs", if remote { "Synced playlist" } else { "Playlist on this PC" }), &style(12.5, Weight::Regular), fg2, w - 90.0);
         if r.clicked {
             k.acts.push(Action::Open(Route::MyPlaylist(id)));
         }
@@ -377,51 +377,6 @@ pub fn long_list(ui: &mut Ui, k: &mut Kit, id: &'static str, title: &str, sub: &
         for i in range {
             let o = RowOpts { number: None, show_album: true, context: title, playlist };
             track_row(ui, k, tracks, i, &o);
-        }
-    });
-}
-
-pub fn local(ui: &mut Ui, k: &mut Kit, scanning: bool, bottom: f32) {
-    let folders = k.lib.folders.clone();
-    let tracks = k.lib.local.clone();
-    page_title(ui, "On this PC");
-    ui.horizontal(|ui| {
-        if ui.add(Button::new("Add a music folder").icon(Icon::Folder).prominent()).clicked() {
-            k.acts.push(Action::AddFolder);
-        }
-        if !folders.is_empty() && ui.add(Button::new(if scanning { "Scanning…" } else { "Rescan" }).icon(Icon::Download)).clicked() && !scanning {
-            k.acts.push(Action::Rescan);
-        }
-        if !tracks.is_empty() {
-            if ui.add(Button::new("Play all").icon(Icon::Play)).clicked() {
-                k.acts.push(Action::Play { list: tracks.clone(), index: 0, context: "On this PC".into() });
-            }
-            if ui.add(Button::new("Shuffle")).clicked() {
-                k.acts.push(Action::Shuffle { list: tracks.clone(), context: "On this PC".into() });
-            }
-        }
-    });
-    if folders.is_empty() {
-        ui.space(12.0);
-        ui.secondary("Add the folders your music is in (FLAC, ALAC, WAV, MP3, AAC…). You can also drop a folder onto the window.");
-        return;
-    }
-    ui.space(4.0);
-    for (i, f) in folders.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.caption(f);
-            if ui.add(Button::new("Remove").plain().small()).clicked() {
-                k.acts.push(Action::RemoveFolder(i));
-            }
-        });
-    }
-    ui.space(6.0);
-    ui.secondary(&format!("{} songs", tracks.len()));
-    ui.space(4.0);
-    ScrollArea::new().id("local").insets(0.0, bottom).show_rows(ui, ROW_H, tracks.len(), |ui, range| {
-        for i in range {
-            let o = RowOpts { number: None, show_album: true, context: "On this PC", playlist: None };
-            track_row(ui, k, &tracks, i, &o);
         }
     });
 }

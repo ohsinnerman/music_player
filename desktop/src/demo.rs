@@ -105,15 +105,28 @@ impl AuraApp {
         for t in tracks.iter().take(7) {
             self.lib.liked.push(t.clone());
         }
-        self.lib.local = tracks.iter().rev().cloned().map(|mut t| {
-            t.local_path = Some(format!("D:/Music/{}.flac", t.title));
-            t.format = Some("FLAC 24/96".into());
-            t
-        }).collect();
+        self.lib.local = tracks
+            .iter()
+            .rev()
+            .cloned()
+            .map(|mut t| {
+                t.id = format!("local:{}", t.title);
+                t.local_path = Some(format!("D:/Music/{}.flac", t.title));
+                t.format = Some("FLAC 24/96".into());
+                t.file = Some(Box::new(crate::model::FileInfo { track_no: Some((t.title.len() % 9) as u32 + 1), year: Some("2024".into()), ..Default::default() }));
+                t
+            })
+            .collect();
+        self.lib.generation += 1;
+        for (i, t) in self.lib.local.iter().enumerate() {
+            if let Some(k) = t.art_key(0) {
+                self.art.arrived(ctx, k, Some(art(i as u32 % 9)));
+            }
+        }
         self.lib.folders = vec!["D:\\Music".into()];
         self.lib.playlists = vec![
-            crate::library::UserPlaylist { id: "p1".into(), title: "Late night drive".into(), tracks: tracks[2..9].to_vec() },
-            crate::library::UserPlaylist { id: "p2".into(), title: "Focus".into(), tracks: tracks[..4].to_vec() },
+            crate::library::UserPlaylist { id: "p1".into(), title: "Late night drive".into(), tracks: tracks[2..9].to_vec(), remote: true, ..Default::default() },
+            crate::library::UserPlaylist { id: "p2".into(), title: "Focus".into(), tracks: tracks[..4].to_vec(), ..Default::default() },
         ];
         let lines = [
             "Streetlights hum a static song",
@@ -196,6 +209,63 @@ pub fn shots(dir: &str) {
     save(&h, w, hh, &format!("{dir}/6-visualizer.png"));
 
     app.now_open = false;
+    // Sound & equalizer.
+    app.settings.sound.eq_enabled = true;
+    app.settings.sound.bands = [5.0, 4.0, 2.0, 0.0, -1.0, -1.0, 0.0, 1.0, 3.0, 4.0];
+    app.settings.sound.preset = Some("loudness".into());
+    app.settings.sound.replay_gain = "album".into();
+    app.x.eq_query = "HD 6".into();
+    app.x.eq_sent = "HD 6".into();
+    app.x.eq_results = Some(Load::Ready(vec![
+        crate::model::HeadphoneProfile { name: "Sennheiser HD 600".into(), source: "oratory1990".into(), path: "a".into(), ..Default::default() },
+        crate::model::HeadphoneProfile { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "b".into(), ..Default::default() },
+        crate::model::HeadphoneProfile { name: "Sennheiser HD 660 S".into(), source: "Rtings".into(), path: "c".into(), ..Default::default() },
+    ]));
+    app.go(Route::Sound);
+    h.settle(&mut app, 1.2);
+    save(&h, w, hh, &format!("{dir}/9-sound.png"));
+
+    app.x.local_tab = 1;
+    app.go(Route::Local);
+    h.settle(&mut app, 1.2);
+    save(&h, w, hh, &format!("{dir}/10-local-albums.png"));
+
+    let key = app.groups().0.first().map(|a| a.key.clone()).unwrap();
+    app.x.album_info.insert(key.clone(), Load::Ready(crate::model::AlbumInfo { summary: Some("The second album, recorded over a winter in a converted church. Warm tape saturation, long reverb tails and songs about night driving.".into()), genres: vec!["Indie".into(), "Dream pop".into()], label: Some("Harbor Records".into()), ..Default::default() }));
+    app.go(Route::LocalAlbum(key));
+    h.settle(&mut app, 1.2);
+    save(&h, w, hh, &format!("{dir}/11-local-album.png"));
+
+    // A song on this PC with no lyrics: the AI offer.
+    let lt = app.lib.local[0].clone();
+    app.queue.tracks.insert(0, lt.clone());
+    app.queue.index = 0;
+    app.lyrics.insert(lt.id.clone(), Load::Ready(None));
+    app.x.idents.set(&lt.id, crate::model::Ident { status: "nolyrics".into(), can_listen: true, ..Default::default() });
+    app.tab = Tab::Lyrics;
+    app.now_open = true;
+    h.settle(&mut app, 1.4);
+    save(&h, w, hh, &format!("{dir}/12-lyrics-ai.png"));
+    app.now_open = false;
+    app.queue.tracks.remove(0);
+
+    app.x.auth_open = true;
+    app.go(Route::Home);
+    h.settle(&mut app, 1.2);
+    save(&h, w, hh, &format!("{dir}/13-signin.png"));
+    app.x.auth_open = false;
+
+    app.x.cast_devices = vec![
+        crate::cast::Device { id: "gc:1".into(), name: "Living Room TV".into(), kind: crate::cast::Kind::Gcast { ip: "192.168.1.20".parse().unwrap(), port: 8009, model: "Chromecast with Google TV".into(), group: false } },
+        crate::cast::Device { id: "gc:2".into(), name: "Kitchen speaker".into(), kind: crate::cast::Kind::Gcast { ip: "192.168.1.21".parse().unwrap(), port: 8009, model: "Nest Audio".into(), group: false } },
+        crate::cast::Device { id: "uuid:3".into(), name: "RX-V685".into(), kind: crate::cast::Kind::Dlna(crate::cast::upnp::Renderer { manufacturer: Some("Yamaha".into()), model: Some("RX-V685".into()), yxc: Some("http://x/".into()), ..Default::default() }) },
+    ];
+    app.x.cast_open = true;
+    h.settle(&mut app, 1.2);
+    save(&h, w, hh, &format!("{dir}/14-cast.png"));
+    app.x.cast_open = false;
+
+    app.user = Some(crate::model::User { id: "1".into(), email: "akki@example.com".into(), display_name: "Akki".into(), created_at: String::new() });
     app.go(Route::Settings);
     h.settle(&mut app, 1.2);
     save(&h, w, hh, &format!("{dir}/7-settings.png"));
