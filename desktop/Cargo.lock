@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "aura-desktop"
-version = "1.3.4"
+version = "1.3.5"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -499,6 +499,7 @@ dependencies = [
  "serde",
  "serde_json",
  "souvlaki",
+ "swash",
  "symphonia",
  "ureq",
  "walkdir",

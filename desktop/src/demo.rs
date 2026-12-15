@@ -173,7 +173,11 @@ fn save(h: &Headless, w: u32, hh: u32, path: &str) {
 }
 
 pub fn shots(dir: &str) {
-    let (w, hh) = (1440u32, 900u32);
+    // AURA_SHOT_SIZE=1920x1080 for another window size.
+    let (w, hh) = std::env::var("AURA_SHOT_SIZE")
+        .ok()
+        .and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        .unwrap_or((1440u32, 900u32));
     let mut h = Headless::new(w, hh, 1.0).expect("gpu");
     println!("gpu: {}", h.describe());
     let mut app = AuraApp::new(Settings::default());

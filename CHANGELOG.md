@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.5-beta — 2026-12-16
+
+- **Windows, Element:**
+  - **Fills the whole view** like Currents, Drift and Halo (no more letterboxed window).
+  - **Drawn at the screen's own pixels:** 213 columns across, whole-pixel cells (9 × 18 at 1920 px
+    wide); glyphs rendered at exactly that size, nothing scaled.
+  - **The design's own element** (`element.png`) is built in and shown by default; **Choose image**
+    still draws another picture, **Default image** goes back.
+  - **Glyphs in Consolas**, like the design's reference frames (the bundled DejaVu Sans Mono if
+    Windows has no Consolas).
+- **Phone:** the Element visualizer is removed; the phone's visualizer is Currents again.
+
 ## 1.3.4-beta — 2026-12-15
 
 - **Element is now the ATHS design, exactly** (ported from its Python original and `PORTING.md`,

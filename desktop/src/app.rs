@@ -1615,7 +1615,7 @@ impl AuraApp {
                         if ui.add(Button::new("Choose image").icon(Icon::Photo).small()).clicked() {
                             element_pick = true;
                         }
-                        if element_custom && ui.add(Button::new("Stand-in").small()).clicked() {
+                        if element_custom && ui.add(Button::new("Default image").small()).clicked() {
                             element_reset = true;
                         }
                     });
@@ -2041,7 +2041,7 @@ fn queue_view(ui: &mut Ui, k: &mut Kit, area: Rect, q: &Queue) {
 }
 
 impl AuraApp {
-    /// The Element visualizer, built on first use (the user's image, or the stand-in shape).
+    /// The Element visualizer, built on first use (the picked image, or the design's element).
     fn ensure_ascii(&mut self) {
         if self.x.ascii.is_some() {
             return;
@@ -2052,13 +2052,13 @@ impl AuraApp {
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| crate::ascii::Source::from_bytes(&b).ok())
-            .unwrap_or_else(crate::ascii::Source::standin);
+            .unwrap_or_else(crate::ascii::Source::element);
         self.x.ascii = Some(Self::new_aths(el));
     }
 
     fn new_aths(el: crate::ascii::Source) -> crate::ascii::Aths {
         let (cols, rows) = crate::ascii::GRID;
-        let m = crate::ascii::Masks::load(6);
+        let m = crate::ascii::Masks::dejavu(9);
         crate::ascii::Aths::new(el, crate::ascii::Params::default(), cols, rows, &m.cov)
     }
 

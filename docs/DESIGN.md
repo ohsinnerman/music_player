@@ -121,19 +121,6 @@ and the spectrum (bass left → treble right) lifts the lines it passes under. C
 cover (`viz/colors.ts`: field in the cover's most vivid hue, ember → gold line and trail, ice blue on
 warm covers, steel blue on grey ones). Header and controls sit on dark gradients over it. A mono
 readout says where the sound comes from (`aura output` / `phone output`) with the **phone** switch.
-Swipe sideways (or tap the dots under it) for **Element** (`viz/ascii/`): the ATHS design, ported
-exactly from its Python original (`docs/aths/PORTING.md`) — full screen like Currents, in a 9:16
-frame (120 × 106 cells, the same cell size against the short side as the original's 16:9
-213 × 60) letterboxed in black. A picture as tone-matched ASCII on white paper: each cell takes the
-glyph whose measured ink coverage matches the darkness there (masks from `assets/ascii`, coverage
-measured from them at load), and past the densest glyph the cell background darkens, so the core is
-solid black. Bass breathes it, beats send shockwaves, loudness bleeds the fades, highs speed the
-flicker. The white canvas is ~9k glyph particles (`core.ts`, `flow.py`) draining into the core at
-speed ∝ 1/r, denser and morphing as they close in, `- \ | /` streaks near the core. Sound comes from
-the exact samples being played (`vizAths`, `Aths.kt`: RMS + 32 peak bands); particles run on the JS
-thread, one SkSL shader samples the element and composites the cells. The readouts get dark pills
-over the paper. **choose image** picks the picture (copied into the app's files); **stand-in** is an
-original soft black shape.
 
 **Scrubber** — no thumb; the bar thickens 5→10 dp while dragged, labels follow the finger, seeking
 happens on release.

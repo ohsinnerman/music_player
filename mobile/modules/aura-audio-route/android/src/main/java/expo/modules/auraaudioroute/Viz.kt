@@ -84,7 +84,6 @@ object Viz {
   /* ───── Phone feed (system output mix) ───── */
   private var system: Visualizer? = null
   @Volatile private var sysFft: ByteArray? = null
-  @Volatile private var sysWave: ByteArray? = null
   @Volatile private var sysRate = 44100
   @Volatile private var sysAt = 0L
 
@@ -99,7 +98,6 @@ object Viz {
       }
       system = null
       sysFft = null
-      sysWave = null
       return "off"
     }
     if (system != null) return "on"
@@ -111,12 +109,7 @@ object Viz {
       sysRate = max(8000, v.samplingRate / 1000)
       v.setDataCaptureListener(
         object : Visualizer.OnDataCaptureListener {
-          override fun onWaveFormDataCapture(vis: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
-            if (waveform == null) return
-            sysWave = waveform.copyOf()
-            sysRate = max(8000, samplingRate / 1000)
-            sysAt = SystemClock.elapsedRealtimeNanos()
-          }
+          override fun onWaveFormDataCapture(vis: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
           override fun onFftDataCapture(vis: Visualizer?, fft: ByteArray?, samplingRate: Int) {
             if (fft == null) return
             sysFft = fft.copyOf()
@@ -125,7 +118,7 @@ object Viz {
           }
         },
         Visualizer.getMaxCaptureRate(),
-        true,
+        false,
         true,
       )
       v.setEnabled(true)
@@ -224,8 +217,8 @@ object Viz {
     return s / (to - from)
   }
 
-  /** Copies the N mono samples ending at the current playout position into [dst]. */
-  private fun ringWindow(now: Long, dst: FloatArray): Boolean {
+  /** Copies the N samples ending at the current playout position and transforms them. */
+  private fun fromRing(now: Long): Boolean {
     synchronized(lock) {
       if (written < N) return false
       val rate = feedRate
@@ -235,19 +228,10 @@ object Viz {
       val endIdx = written - behindUs * rate / 1_000_000L
       val startIdx = max(written - RING + 1, endIdx - N)
       if (endIdx - startIdx < N) return false
-      for (i in 0 until N) dst[i] = ring[((startIdx + i) and (RING - 1).toLong()).toInt()]
-    }
-    return true
-  }
-
-  private val samples = FloatArray(N)
-
-  /** Copies the N samples ending at the current playout position and transforms them. */
-  private fun fromRing(now: Long): Boolean {
-    if (!ringWindow(now, samples)) return false
-    for (i in 0 until N) {
-      re[i] = samples[i] * window[i]
-      im[i] = 0f
+      for (i in 0 until N) {
+        re[i] = ring[((startIdx + i) and (RING - 1).toLong()).toInt()] * window[i]
+        im[i] = 0f
+      }
     }
     fft(re, im)
     for (k in 0 until N / 2) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) * (2f / (N * 0.5f))
@@ -308,40 +292,5 @@ object Viz {
       }
       len = len shl 1
     }
-  }
-
-  /* ───── ATHS (the Element visualizer): exactly its design's analysis (PORTING.md §5) ───── */
-  private val athsBuf = FloatArray(N)
-  private val athsRe = DoubleArray(N)
-  private val athsIm = DoubleArray(N)
-
-  /**
-   * [source (0 none, 1 Aura, 2 phone), RMS level, 32 bands 0–1] from the latest window of what's
-   * playing: 2048 samples at the playout position (Aura) or the system mix's waveform capture
-   * (phone, 1024 8-bit samples). No sound → all zeros.
-   */
-  fun aths(): FloatArray {
-    val now = SystemClock.elapsedRealtimeNanos()
-    val out = FloatArray(2 + Aths.BANDS)
-    var n = 0
-    var rate = 0.0
-    if (now - lastFeedAt < 400_000_000L && ringWindow(now, athsBuf)) {
-      n = N
-      rate = feedRate.toDouble()
-      out[0] = 1f
-    } else {
-      val w = sysWave
-      if (w != null && now - sysAt < 600_000_000L && w.size >= 2 && w.size <= N && (w.size and (w.size - 1)) == 0) {
-        n = w.size
-        for (i in 0 until n) athsBuf[i] = ((w[i].toInt() and 0xff) - 128) / 128f
-        rate = sysRate.toDouble()
-        out[0] = 2f
-      }
-    }
-    if (n == 0) return out
-    out[1] = Aths.level(athsBuf, n).toFloat()
-    val spec = Aths.spectrum(athsBuf, n, rate, athsRe, athsIm)
-    for (b in 0 until Aths.BANDS) out[2 + b] = spec[b].toFloat()
-    return out
   }
 }

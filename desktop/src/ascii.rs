@@ -171,21 +171,99 @@ pub struct Masks {
     pub cov: [f64; GLYPHS],
 }
 
-impl Masks {
-    /// Cell widths there are masks for (cell height = 2 × width).
-    pub const SIZES: [usize; 3] = [6, 9, 12];
+/// The fonts the design asks for, in order (`design.toml`: "consolas,dejavusansmono,…"): Consolas
+/// from Windows when it's there, else the bundled DejaVu Sans Mono.
+fn system_font() -> Option<&'static (String, Vec<u8>)> {
+    static FONT: std::sync::OnceLock<Option<(String, Vec<u8>)>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let windir = std::env::var("WINDIR").or_else(|_| std::env::var("SystemRoot")).unwrap_or_else(|_| "C:\\Windows".into());
+        let path = std::path::Path::new(&windir).join("Fonts").join("consola.ttf");
+        std::fs::read(&path).ok().filter(|b| swash::FontRef::from_index(b, 0).is_some()).map(|b| ("Consolas".to_string(), b))
+    })
+    .as_ref()
+}
 
+impl Masks {
+    /// Masks of cell width `cw` (height 2·cw) in the design's font: Consolas if Windows has it,
+    /// else the bundled DejaVu Sans Mono (the next font in `design.toml`).
     pub fn load(cw: usize) -> Self {
-        let png: &[u8] = match cw {
-            6 => include_bytes!("../assets/ascii/ascii-atlas-6x12.png"),
-            9 => include_bytes!("../assets/ascii/ascii-atlas-9x18.png"),
-            _ => include_bytes!("../assets/ascii/ascii-atlas-12x24.png"),
-        };
-        let cw = if Self::SIZES.contains(&cw) { cw } else { 12 };
+        let cw = cw.max(3);
+        if let Some((name, data)) = system_font()
+            && let Some(m) = Self::from_font(data, cw)
+        {
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| crate::log::line(format!("Element visualizer: glyphs in {name}")));
+            return m;
+        }
+        Self::dejavu(cw)
+    }
+
+    /// The bundled DejaVu Sans Mono masks.
+    pub fn dejavu(cw: usize) -> Self {
+        Self::from_font(include_bytes!("../assets/ascii/fonts/DejaVuSansMono.ttf"), cw.max(3)).expect("bundled font")
+    }
+
+    /// Renders the 94 glyph masks from a TrueType font the way the design's host (pygame / SDL_ttf)
+    /// does (PORTING.md §4.1–4.2): the largest size whose line height fits the cell, each glyph
+    /// anti-aliased and hinted into its advance × line-height box, centred in the cell with floor
+    /// division and clipped.
+    pub fn from_font(data: &[u8], cw: usize) -> Option<Self> {
+        use swash::scale::{Render, ScaleContext, Source as GlyphSource};
+        use swash::zeno::Format;
+        let font = swash::FontRef::from_index(data, 0)?;
         let ch = cw * 2;
-        let img = image::load_from_memory(png).expect("bundled glyph atlas").to_rgba8();
-        let (atlas_w, atlas_h) = img.dimensions();
-        let atlas = img.into_raw();
+        let head = font.table(swash::tag_from_bytes(b"head"))?;
+        let hhea = font.table(swash::tag_from_bytes(b"hhea"))?;
+        let upem = u16::from_be_bytes([*head.get(18)?, *head.get(19)?]) as f64;
+        let asc = i16::from_be_bytes([*hhea.get(4)?, *hhea.get(5)?]) as f64;
+        let desc = i16::from_be_bytes([*hhea.get(6)?, *hhea.get(7)?]) as f64;
+        // SDL_ttf: height = ceil((ascender − descender) · scale), ascent = ceil(ascender · scale)
+        let height = |size: f64| ((asc - desc) * size / upem).ceil() as i32;
+        let mut size = ch as f64;
+        while size > 1.0 && height(size) > ch as i32 {
+            size -= 1.0;
+        }
+        let line_h = height(size);
+        let ascent = (asc * size / upem).ceil() as i32;
+        let mut ctx = ScaleContext::new();
+        let mut scaler = ctx.builder(font).size(size as f32).hint(true).build();
+        let metrics = font.glyph_metrics(&[]).scale(size as f32);
+        let charmap = font.charmap();
+        let (pw, ph) = (cw + 2, ch + 2);
+        let (atlas_w, atlas_h) = ((ATLAS_COLS * pw) as u32, (GLYPHS.div_ceil(ATLAS_COLS) * ph) as u32);
+        let mut atlas = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+        for px in atlas.chunks_exact_mut(4) {
+            px[..3].fill(255);
+        }
+        for i in 0..GLYPHS {
+            let gid = charmap.map((33 + i) as u8 as char);
+            let advance = metrics.advance_width(gid).round() as i32;
+            let img = Render::new(&[GlyphSource::Outline]).format(Format::Alpha).render(&mut scaler, gid)?;
+            let pl = img.placement;
+            // the text surface: [minx, maxx) around the pen, the glyph at its bearing
+            let minx = pl.left.min(0);
+            let maxx = (pl.left + pl.width as i32).max(advance);
+            let gw = maxx - minx;
+            let dx = (cw as i32 - gw).div_euclid(2);
+            let dy = (ch as i32 - line_h).div_euclid(2);
+            let (x0, y0) = Self::slot(i, cw, ch);
+            for y in 0..pl.height as i32 {
+                for x in 0..pl.width as i32 {
+                    let cx = dx + (pl.left - minx) + x;
+                    let cy = dy + (ascent - pl.top) + y;
+                    if cx < 0 || cy < 0 || cx >= cw as i32 || cy >= ch as i32 {
+                        continue;
+                    }
+                    let a = img.data[(y * pl.width as i32 + x) as usize];
+                    atlas[((y0 + cy as usize) * atlas_w as usize + x0 + cx as usize) * 4 + 3] = a;
+                }
+            }
+        }
+        Some(Self::from_atlas(cw, atlas_w, atlas_h, atlas))
+    }
+
+    fn from_atlas(cw: usize, atlas_w: u32, atlas_h: u32, atlas: Vec<u8>) -> Self {
+        let ch = cw * 2;
         let mut cov = [0.0; GLYPHS];
         for (i, c) in cov.iter_mut().enumerate() {
             let (x0, y0) = Self::slot(i, cw, ch);
@@ -256,7 +334,13 @@ fn percentile(v: &mut [f64], q: f64) -> f64 {
 }
 
 impl Source {
-    /// An original stand-in (a soft black mass on white) until the user picks an image.
+    /// The design's own element (`element.png` from the ATHS design).
+    pub fn element() -> Self {
+        Self::from_bytes(include_bytes!("../assets/ascii/element.png")).expect("bundled element")
+    }
+
+    /// A soft black shape (used by the tests).
+    #[cfg(test)]
     pub fn standin() -> Self {
         Self::from_bytes(include_bytes!("../assets/ascii/element-default.png")).expect("bundled stand-in")
     }
@@ -490,6 +574,7 @@ pub struct Aths {
     // drawing
     masks: Option<Masks>,
     atlas: Option<ImageId>,
+    ppp: f32,
 }
 
 impl Aths {
@@ -538,6 +623,7 @@ impl Aths {
             weight: vec![],
             masks: None,
             atlas: None,
+            ppp: 1.0,
         };
         a.set_coverage(cov);
         a.setup(cols, rows);
@@ -698,46 +784,45 @@ impl Aths {
 
     /* ───── drawing ───── */
 
-    /// The 16:9 frame (in frame pixels) for masks of width `cw`: 1280 × 720 at 6 × 12 cells.
-    pub fn frame_size(&self, cw: usize) -> (f32, f32) {
-        let (rw, rh) = if self.cols >= self.rows * 2 { (1280.0, 720.0) } else { (720.0, 1280.0) };
-        (rw * cw as f32 / 6.0, rh * cw as f32 / 6.0)
-    }
-
-    /// Picks the glyph masks closest to the screen size of the frame and uploads their atlas.
+    /// Fits the design to `area` the way its host does (PORTING.md §3.1), at the screen's own
+    /// pixels: 213 columns across the full width → whole-pixel 1:2 cells (9 × 18 at 1920 px wide),
+    /// as many columns and rows as fill the view. Masks are drawn at exactly that cell size, so
+    /// nothing is scaled. Re-lays the grid when the size changes.
     pub fn prepare(&mut self, ctx: &mut Context, area: Rect) {
         let ppp = ctx.pixels_per_point.max(0.5);
-        let (fw, fh) = self.frame_size(6);
-        let fit = (area.width() * ppp / fw).min(area.height() * ppp / fh);
-        let want = 6.0 * fit;
-        let cw = *Masks::SIZES.iter().min_by(|a, b| ((**a as f32) - want).abs().total_cmp(&((**b as f32) - want).abs())).unwrap();
-        if self.masks.as_ref().is_some_and(|m| m.cw == cw) && self.atlas.is_some() {
-            return;
+        self.ppp = ppp;
+        let (pw, ph) = ((area.width() * ppp).round().max(1.0) as usize, (area.height() * ppp).round().max(1.0) as usize);
+        let cw = ((pw as f64 / GRID.0 as f64).round() as usize).max(3);
+        let ch = (cw as f64 * ASPECT).round() as usize;
+        let (cols, rows) = ((pw / cw).max(8), (ph / ch).max(4));
+        if self.masks.as_ref().is_none_or(|m| m.cw != cw) || self.atlas.is_none() {
+            let m = Masks::load(cw);
+            self.set_coverage(&m.cov);
+            if let Some(old) = self.atlas.take() {
+                ctx.remove_image(old);
+            }
+            self.atlas = Some(ctx.add_image(m.atlas_w, m.atlas_h, m.atlas.clone()));
+            self.masks = Some(m);
         }
-        let m = Masks::load(cw);
-        self.set_coverage(&m.cov);
-        if let Some(old) = self.atlas.take() {
-            ctx.remove_image(old);
+        if (cols, rows) != (self.cols, self.rows) {
+            self.setup(cols, rows);
         }
-        self.atlas = Some(ctx.add_image(m.atlas_w, m.atlas_h, m.atlas.clone()));
-        self.masks = Some(m);
     }
 
-    /// Draws the grid: the frame letterboxed into `area` (black around it), white paper, then each
-    /// cell's background and glyph (pixel = bg + (fg − bg) · mask, §4.4).
+    /// Draws the grid over the whole of `area` on white paper: each cell's background, then its glyph
+    /// (pixel = bg + (fg − bg) · mask, §4.4), at whole screen pixels.
     pub fn draw(&self, painter: &mut Painter, area: Rect) {
-        painter.fill(area, 0.0, Color::BLACK);
+        painter.fill(area, 0.0, Color::WHITE);
         let (Some(m), Some(atlas)) = (&self.masks, self.atlas) else { return };
-        let (fw, fh) = self.frame_size(m.cw);
-        let s = (area.width() / fw).min(area.height() / fh);
-        let (ox, oy) = (area.min.x + (area.width() - fw * s) / 2.0, area.min.y + (area.height() - fh * s) / 2.0);
-        painter.fill(rect(ox, oy, fw * s, fh * s), 0.0, Color::WHITE);
+        let ppp = self.ppp;
+        let (pw, ph) = ((area.width() * ppp).round() as usize, (area.height() * ppp).round() as usize);
+        // the grid centred in the view, on whole pixels
+        let ox = (area.min.x * ppp).round() + (pw.saturating_sub(self.cols * m.cw) / 2) as f32;
+        let oy = (area.min.y * ppp).round() + (ph.saturating_sub(self.rows * m.ch) / 2) as f32;
         let (cw, ch) = (m.cw as f32, m.ch as f32);
-        let gx = ((fw as usize - self.cols * m.cw) / 2) as f32;
-        let gy = ((fh as usize - self.rows * m.ch) / 2) as f32;
         let (aw, ah) = (m.atlas_w as f32, m.atlas_h as f32);
-        let cell = |c: usize, r: usize| rect(ox + (gx + c as f32 * cw) * s, oy + (gy + r as f32 * ch) * s, cw * s, ch * s);
-        // Backgrounds: runs of equal grey per row, as one rectangle each.
+        let px = |x: f32, y: f32, w: f32, h: f32| rect(x / ppp, y / ppp, w / ppp, h / ppp);
+        // Backgrounds: runs of equal grey per row, one rectangle each.
         for r in 0..self.rows {
             let mut c = 0;
             while c < self.cols {
@@ -747,9 +832,7 @@ impl Aths {
                     e += 1;
                 }
                 if g < 255 {
-                    let a = cell(c, r);
-                    let b = cell(e - 1, r);
-                    painter.fill(rect(a.min.x, a.min.y, b.max.x - a.min.x, a.height()).expand(0.25), 0.0, Color::gray(g as f32 / 255.0));
+                    painter.fill(px(ox + c as f32 * cw, oy + r as f32 * ch, (e - c) as f32 * cw, ch), 0.0, Color::gray(g as f32 / 255.0));
                 }
                 c = e;
             }
@@ -763,7 +846,7 @@ impl Aths {
                 }
                 let (sx, sy) = Masks::slot(g as usize, m.cw, m.ch);
                 let uv = rect(sx as f32 / aw, sy as f32 / ah, cw / aw, ch / ah);
-                painter.image(cell(c, r), 0.0, atlas, uv, Color::gray(self.fg[i] as f32 / 255.0));
+                painter.image(px(ox + c as f32 * cw, oy + r as f32 * ch, cw, ch), 0.0, atlas, uv, Color::gray(self.fg[i] as f32 / 255.0));
             }
         }
     }
@@ -1018,7 +1101,7 @@ mod tests {
     }
 
     fn design(cols: usize, rows: usize, p: Params) -> Aths {
-        let m = Masks::load(6);
+        let m = Masks::dejavu(6);
         Aths::new(Source::standin(), p, cols, rows, &m.cov)
     }
 
@@ -1137,8 +1220,7 @@ mod tests {
 
     /// The frame as pixels (§4.4), for comparing with the Python original's reference frames.
     fn raster(a: &Aths, m: &Masks) -> image::GrayImage {
-        let (fw, fh) = a.frame_size(m.cw);
-        let (fw, fh) = (fw as u32, fh as u32);
+        let (fw, fh) = if a.cols > a.rows * 2 { (1280 * m.cw as u32 / 6, 720 * m.cw as u32 / 6) } else { (720 * m.cw as u32 / 6, 1280 * m.cw as u32 / 6) };
         let mut img = image::GrayImage::from_pixel(fw, fh, image::Luma([255]));
         let (gx, gy) = ((fw as usize - a.cols * m.cw) / 2, (fh as usize - a.rows * m.ch) / 2);
         for r in 0..a.rows {
@@ -1164,7 +1246,7 @@ mod tests {
         let (Ok(path), Ok(out)) = (std::env::var("ATHS_IMAGE"), std::env::var("ATHS_OUT")) else { return };
         let src = || Source::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
         for (cw, cols, rows, tag) in [(6, 213, 60, "16x9"), (6, 120, 106, "9x16")] {
-            let m = Masks::load(cw);
+            let m = std::env::var("ATHS_FONT").ok().and_then(|f| Masks::from_font(&std::fs::read(f).unwrap(), cw)).unwrap_or_else(|| Masks::dejavu(cw));
             let mut a = Aths::new(src(), Params { canvas: false, ..Params::default() }, cols, rows, &m.cov);
             a.frame(0.0, None);
             raster(&a, &m).save(format!("{out}/rs-{tag}-01_element_only.png")).unwrap();
@@ -1176,6 +1258,32 @@ mod tests {
             }
             raster(&a, &m).save(format!("{out}/rs-{tag}-04_full_t6_silent.png")).unwrap();
         }
+    }
+
+    /// Writes the 6 × 12 DejaVu masks the Python fixtures are made with (docs/aths/check):
+    /// `cargo test --release write_test_atlas -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_test_atlas() {
+        let m = Masks::dejavu(6);
+        image::save_buffer("tests/aths/atlas-6x12.png", &m.atlas, m.atlas_w, m.atlas_h, image::ColorType::Rgba8).unwrap();
+        let r = ramp(&m.cov);
+        println!("densest {:.3} ramp {}", m.cov.iter().cloned().fold(0.0, f64::max), r.iter().map(|&g| (g + 33) as char).collect::<String>());
+    }
+
+    /// With Consolas (Windows), the masks measure like the original's (PORTING.md §13.1): the
+    /// densest glyph `g` ≈ 0.330. Prints the table so CI logs show how close it is.
+    #[test]
+    fn consolas_measures_like_the_original() {
+        let Some((name, data)) = system_font() else { return };
+        let m = Masks::from_font(data, 6).unwrap();
+        let (chars, covs) = build_lut(&m.cov, 3);
+        let row = |k: usize| (0..3).map(|v| format!("{} {:.3}", (chars[k * 3 + v] + 33) as char, covs[k * 3 + v])).collect::<Vec<_>>().join(", ");
+        let r = ramp(&m.cov);
+        println!("{name} 6x12: densest {:.3}; LUT 95 [{}] (original: g 0.330, @ 0.289, & 0.271); LUT 10 [{}] (original: / 0.107, T 0.104, 7 0.107)", m.cov.iter().cloned().fold(0.0, f64::max), row(95), row(10));
+        println!("ramp     {}", r.iter().map(|&g| (g + 33) as char).collect::<String>());
+        println!("original {}", r#"`'.-":^_,~!T/7\*?;><+()=J|CZrFv][LlI{cf}Yiz35yS1xtj2PsEMVnUouKOGwDkAh4XHW96emdbaN$qR%p08BQ#&@g"#);
+        assert!(m.cov.iter().cloned().fold(0.0, f64::max) > 0.2);
     }
 
     #[test]

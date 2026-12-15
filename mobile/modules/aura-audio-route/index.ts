@@ -73,7 +73,6 @@ interface NativeModule {
   setSoundConfig?(json: string): void;
   getDspState?(): DspState;
   vizFrame?(): number[] | Float32Array;
-  vizAths?(): number[] | Float32Array;
   vizSystem?(enable: boolean): string;
   displayNames(uris: string[]): Promise<(string | null)[]>;
   addListener(event: 'onRouteChange', fn: (info: OutputInfo) => void): EventSubscription;
@@ -149,15 +148,6 @@ export const vizAvailable = !!native?.vizFrame;
 export function vizFrame(): ArrayLike<number> | null {
   try {
     return native?.vizFrame?.() ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** For the Element visualizer: [source (0 none, 1 Aura, 2 phone), RMS level, 32 bands], or null. */
-export function vizAths(): ArrayLike<number> | null {
-  try {
-    return native?.vizAths?.() ?? null;
   } catch {
     return null;
   }

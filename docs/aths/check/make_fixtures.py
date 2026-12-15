@@ -3,8 +3,8 @@ asciiviz.py) for the ports' tests, using the stand-in image. Needs numpy, pygame
 
     cd docs/aths/check && python make_fixtures.py
 
-then copy fixtures/* to desktop/tests/aths/, mobile/src/components/player/viz/ascii/__fixtures__/
-and fixtures/aths.json to mobile/modules/aura-audio-route/test/aths/."""
+(after `cargo test --release write_test_atlas -- --ignored` in desktop/), then copy fixtures/* to
+desktop/tests/aths/."""
 import json, shutil, sys
 from pathlib import Path
 

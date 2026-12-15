@@ -37,12 +37,6 @@ interface SettingsState {
   aiListen: boolean;
   /** Visualizer: also follow the phone's output (other apps), not only Aura's own playback. */
   vizPhone: boolean;
-  /** Visualizer scene: 0 Currents (dots), 1 Element (ASCII). */
-  vizStyle: number;
-  /** Image the Element visualizer draws (a copy in the app's files), or null for the stand-in. */
-  vizElement: string | null;
-  setVizStyle: (n: number) => void;
-  setVizElement: (uri: string | null) => void;
   recentSearches: string[];
   themeMode: ThemeMode;
   setThemeMode: (m: ThemeMode) => void;
@@ -62,10 +56,6 @@ export const useSettings = create<SettingsState>()(
       livingBackground: true,
       aiListen: true,
       vizPhone: false,
-      vizStyle: 0,
-      vizElement: null,
-      setVizStyle: (vizStyle) => set({ vizStyle }),
-      setVizElement: (vizElement) => set({ vizElement }),
       recentSearches: [],
       themeMode: 'system',
       setThemeMode: (themeMode) => set({ themeMode }),
@@ -92,11 +82,9 @@ export const useSettings = create<SettingsState>()(
         delete s.hazeGlass;
         return s as unknown as SettingsState;
       },
-      partialize: ({ serverUrl, onboarded, haptics, livingBackground, aiListen, vizPhone, vizStyle, vizElement, recentSearches, themeMode }) => ({
+      partialize: ({ serverUrl, onboarded, haptics, livingBackground, aiListen, vizPhone, recentSearches, themeMode }) => ({
         aiListen,
         vizPhone,
-        vizStyle,
-        vizElement,
         themeMode,
         serverUrl,
         onboarded,

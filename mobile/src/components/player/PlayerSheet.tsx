@@ -46,8 +46,8 @@ import { LivingBackground } from './LivingBackground';
 import { LyricsView } from './LyricsView';
 import { QueueView } from './QueueView';
 import { Scrubber } from './Scrubber';
-import { VIZ_SCENES, Visualizer, type VizSource } from './viz/Visualizer';
-import { VizOverlay, VizScenesBar } from './viz/VizOverlay';
+import { Visualizer, type VizSource } from './viz/Visualizer';
+import { VizOverlay } from './viz/VizOverlay';
 
 const HIDDEN_ON = ['/onboarding', '/auth'];
 
@@ -233,35 +233,6 @@ export function PlayerSheet() {
   });
   const miniGesture = useCompetingGestures(miniPan, miniTap);
 
-  // Sideways over the visualizer: the next / previous scene.
-  const vizScene = useSettings((s) => s.vizStyle) % VIZ_SCENES.length;
-  const stepScene = useCallback((dir: number) => {
-    const s = useSettings.getState();
-    s.setVizStyle((((s.vizStyle + dir) % VIZ_SCENES.length) + VIZ_SCENES.length) % VIZ_SCENES.length);
-    haptic.tap();
-  }, []);
-  // (Down still closes the player, as everywhere else on it.)
-  const vizSwipe = usePanGesture({
-    activeOffsetX: [-18, 18],
-    activeOffsetY: [-10, 10],
-    onActivate: (e) => {
-      'worklet';
-      axis.value = Math.abs(e.translationX) > Math.abs(e.translationY) ? 2 : 1;
-      start.value = p.value;
-    },
-    onUpdate: (e) => {
-      'worklet';
-      if (axis.value === 1) p.value = clamp01(start.value - Math.max(0, e.translationY) / (H * 0.75));
-    },
-    onDeactivate: (e) => {
-      'worklet';
-      if (axis.value === 1) settle(e.velocityY, true);
-      else if (e.translationX < -50 || e.velocityX < -700) scheduleOnRN(stepScene, 1);
-      else if (e.translationX > 50 || e.velocityX > 700) scheduleOnRN(stepScene, -1);
-      axis.value = 0;
-    },
-  });
-
   const fullPan = usePanGesture({
     activeOffsetY: [-10, 10],
     failOffsetX: [-24, 24],
@@ -382,7 +353,7 @@ export function PlayerSheet() {
           )}
           {showViz ? (
             <Animated.View entering={FadeIn.duration(420)} exiting={FadeOut.duration(220)} style={[StyleSheet.absoluteFill, { backgroundColor: '#000' }]}>
-              <Visualizer palette={palette} active={showViz} width={W} height={H} ballAt={vizBall} onSource={onVizSource} scene={vizScene} />
+              <Visualizer palette={palette} active={showViz} width={W} height={H} ballAt={vizBall} onSource={onVizSource} />
               {/* Keeps the header and the controls readable over the picture. */}
               <LinearGradient colors={['rgba(0,0,0,0.72)', 'rgba(0,0,0,0)']} style={[styles.vizShade, { top: 0, height: panelTop + 24 }]} />
               <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.82)']} style={[styles.vizShade, { top: scrubY - 90, bottom: 0 }]} />
@@ -491,13 +462,9 @@ export function PlayerSheet() {
               ) : panel === 'queue' ? (
                 <QueueView />
               ) : (
-                <GestureDetector gesture={vizSwipe}>
-                  <View style={{ flex: 1, paddingHorizontal: GUTTER, paddingTop: 2 }}>
-                    <VizOverlay source={viz.source} phone={viz.phone} onPaper={vizScene === 1} />
-                    <View style={{ flex: 1 }} />
-                    <VizScenesBar onPaper={vizScene === 1} />
-                  </View>
-                </GestureDetector>
+                <View style={{ paddingHorizontal: GUTTER, paddingTop: 2 }} pointerEvents="box-none">
+                  <VizOverlay source={viz.source} phone={viz.phone} />
+                </View>
               )}
             </Animated.View>
           ) : null}

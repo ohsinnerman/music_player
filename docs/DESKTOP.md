@@ -47,13 +47,14 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
   - **Queue:** what's next; click to jump, right-click to remove.
   - **Visualizer:** four scenes to swipe between (drag sideways, the arrows or dots, or ← / →):
     **Currents** (the phone's braille-dot scene), **Drift**, **Halo** and **Element** — the ATHS
-    design ported exactly from its Python original (`docs/aths/`): a 16:9 frame of 213 × 60
-    character cells, letterboxed in black, where a picture is drawn as tone-matched ASCII on white
-    paper that breathes with the bass, sends shockwaves out on beats and bleeds with loudness, while
-    the whole white canvas drains into its core as glyphs that thicken and turn into `- \ | /`
-    streaks. It listens to the exact samples being played (or PC output). **Choose image** (or drop
-    a PNG/JPG on the window) picks the picture — a dark shape on a light background, like the
-    design's `element.png`; **Stand-in** goes back to the built-in one. Switch on **PC output** to visualise anything the PC plays (Spotify, YouTube, Apple Music…) through
+    design ported exactly from its Python original (`docs/aths/`): your `element.png` drawn as
+    tone-matched ASCII on white paper that breathes with the bass, sends shockwaves out on beats and
+    bleeds with loudness, while the whole white canvas drains into its core as glyphs that thicken
+    and turn into `- \ | /` streaks. It fills the whole view like the other scenes, at the screen's
+    own pixels: 213 columns across (9 × 18 px cells at 1920 px wide), glyphs in Consolas like the
+    original (the bundled DejaVu Sans Mono if Windows has no Consolas), nothing scaled. It listens
+    to the exact samples being played (or PC output). **Choose image** (or drop a PNG/JPG on the
+    window) draws another picture; **Default image** goes back to the design's. Switch on **PC output** to visualise anything the PC plays (Spotify, YouTube, Apple Music…) through
     WASAPI loopback — no recognition, nothing recorded.
 - **Sound & equalizer:** 10-band EQ (drag the points, double-click to reset a band) with presets
   and the live response curve; **headphone correction** from AutoEq (search your headphones); a
@@ -137,7 +138,7 @@ checked headlessly: `cargo run --features shot -- <folder>` renders screenshots 
 | `audio.rs` | decoder thread + WASAPI output (cpal), streaming over HTTP with seeking |
 | `viz.rs` | spectrum analyser, loopback capture and the dot-scene renderer |
 | `viz2.rs` | the Drift and Halo scenes, the scene list |
-| `ascii.rs` / `assets/ascii/` | Element (ATHS, `docs/aths/PORTING.md`): sound analysis, image prep, tone matching, ripples, the canvas flow; glyph masks from `gen.py`; tests against the Python original's numbers (`tests/aths/`) |
+| `ascii.rs` / `assets/ascii/` | Element (ATHS, `docs/aths/PORTING.md`): sound analysis, image prep, glyph masks rendered from the font at the screen's cell size, tone matching, ripples, the canvas flow; tests against the Python original's numbers (`tests/aths/`) |
 | `library.rs` | likes, playlists, history, folder scanning (lofty tags) |
 | `art.rs` / `palette.rs` | cover cache (memory + disk) and colours from covers |
 | `media_keys.rs` | Windows System Media Transport Controls |

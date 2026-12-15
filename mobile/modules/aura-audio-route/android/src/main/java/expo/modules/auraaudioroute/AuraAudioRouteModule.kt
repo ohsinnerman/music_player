@@ -61,7 +61,6 @@ class AuraAudioRouteModule : Module() {
 
     // Visualizer: [source, level, bass, mid, high, kick, 24 bands], polled ~60×/s while it's on screen.
     Function("vizFrame") { Viz.frame() }
-    Function("vizAths") { Viz.aths() }
 
     // Phone output (system mix) for the visualizer; RECORD_AUDIO must be granted first.
     Function("vizSystem") { enable: Boolean -> Viz.systemMix(enable) }

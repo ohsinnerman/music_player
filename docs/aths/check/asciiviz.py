@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-ATLAS = str(HERE / "../../../desktop/assets/ascii/ascii-atlas-{}x{}.png")
+ATLAS = str(HERE / "../../../desktop/tests/aths/atlas-{}x{}.png")  # the app's own DejaVu masks
 CHARS = "".join(chr(c) for c in range(33, 127))
 
 
