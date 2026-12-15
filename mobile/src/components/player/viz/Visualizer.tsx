@@ -118,24 +118,21 @@ export interface VisualizerProps {
   onSource?: (s: VizSource, phone: 'off' | 'on' | 'denied' | 'unsupported') => void;
   /** Scene: 0 Currents, 1 Element (see VIZ_SCENES). */
   scene?: number;
-  /** Where the Element "screen" sits (it's white paper, so it stays clear of the header and controls). */
-  card?: { x: number; y: number; w: number; h: number };
 }
 
 /** The visualizer scenes, swiped through in the player. */
 export const VIZ_SCENES = ['Currents', 'Element'] as const;
 
 /** One analyzer feed for whichever scene is showing. */
-export const Visualizer = memo(function Visualizer({ palette, active, width, height, ballAt = [0.6, 0.4], onSource, scene = 0, card }: VisualizerProps) {
+export const Visualizer = memo(function Visualizer({ palette, active, width, height, ballAt = [0.6, 0.4], onSource, scene = 0 }: VisualizerProps) {
   const { feed, source } = useVizFeed(active);
   const phone = usePhoneOutput(active);
   useEffect(() => onSource?.(source, phone), [source, phone, onSource]);
-  const c = card ?? { x: 0, y: 0, w: width, h: height };
   return (
     <View style={{ width, height, backgroundColor: '#000' }} pointerEvents="none">
       {scene === 1 ? (
-        <Animated.View key="element" entering={FadeIn.duration(320)} exiting={FadeOut.duration(180)} style={[styles.card, { left: c.x, top: c.y, width: c.w, height: c.h }]}>
-          <AsciiViz feed={feed} active={active} width={c.w} height={c.h} />
+        <Animated.View key="element" entering={FadeIn.duration(320)} exiting={FadeOut.duration(180)} style={StyleSheet.absoluteFill}>
+          <AsciiViz active={active} width={width} height={height} />
         </Animated.View>
       ) : (
         <Animated.View key="currents" entering={FadeIn.duration(320)} exiting={FadeOut.duration(180)} style={StyleSheet.absoluteFill}>
@@ -144,10 +141,6 @@ export const Visualizer = memo(function Visualizer({ palette, active, width, hei
       )}
     </View>
   );
-});
-
-const styles = StyleSheet.create({
-  card: { position: 'absolute', borderRadius: 18, overflow: 'hidden', backgroundColor: '#fff' },
 });
 
 /** The braille-dot "currents" scene (see shader.ts). */

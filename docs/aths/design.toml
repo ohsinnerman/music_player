@@ -1,0 +1,45 @@
+[design]
+name = "ATHS"
+entry = "design.py"
+
+[frame]                 # the picture the design renders into
+width = 1280            # 1280x720 = 16:9; any 16:9 size works (1920x1080, 3840x2160...)
+height = 720
+fps = 60
+background = "#ffffff"
+
+[grid]                  # the ASCII grid laid over the frame
+columns = 213           # 213 columns -> 6x12 px cells -> 60 rows at 1280x720 (more = denser ASCII)
+cell_aspect = 2.0       # cell height / width; 2.0 suits most monospace fonts
+font = "consolas,dejavusansmono,menlo,couriernew"   # system font names, or a .ttf/.otf file in this folder
+
+[audio]
+source = "file"         # synth (silent test signal) | mic | file | none
+file = "track.flac"    # used when source = "file"; path relative to this folder
+
+[params]                # passed to Design(...) as keyword arguments; edit and save to tweak live
+image = "element.png"   # the black element, in this folder
+style = "ascii"         # "ascii" (characters) or "pixel" (solid grey cells)
+scale = 0.95            # element height as a fraction of the screen
+threshold = 0.02        # darkness below this is blank white (raise to trim the faintest fade)
+gamma = 1.0             # >1 lightens mid-tones, <1 darkens them
+
+# audio reaction (set any to 0 to switch it off)
+pulse = 0.05            # bass makes the element breathe around its core
+ripple = 1.0            # beats send shockwaves out from the core
+bleed = 0.6             # loudness pushes the fades further out
+churn = 1.0             # glyphs flicker between same-density characters, faster with highs
+
+# ASCII canvas: the white canvas is made of glyphs that drain into the black core
+canvas = true           # false = plain white paper
+density = 0.35          # fraction of canvas cells holding a glyph
+canvas_tone = 0.18      # how grey the canvas glyphs are on white (0 = invisible, 1 = black)
+flow = 1.0              # drain speed (0 = canvas stands still, 2 = twice as fast)
+travel = 14.0           # seconds for a glyph to drain from the far edge into the core
+swirl = 0.3             # how much the drain spirals (0 = straight in)
+streak = 35.0           # glyphs faster than this (cells/s) stretch into streaks near the core
+trail = 4               # max streak length, in cells
+surge = 2.0             # extra pull on big beats
+densify = 1.0           # 0 = random glyphs everywhere, 1 = sparse far out -> dense near the black
+spread = 0.25           # how varied the glyphs are at one distance (0..1)
+morph = 1.5             # glyph changes per second far out; faster near the core and with highs

@@ -1,71 +1,75 @@
-//! "Element": an image rendered as audio-reactive ASCII on white paper — a port of the
-//! `design.py` / `design.toml` design (ATHS).
+//! "Element": the ATHS visualizer — an exact port of `design.py`, `flow.py` and `design.toml`
+//! following `PORTING.md` (section numbers below refer to it).
 //!
-//! Tone matching: every printable ASCII glyph's ink coverage was measured in DejaVu Sans Mono
-//! (assets/ascii, made by gen.py); each cell picks a glyph whose coverage matches the image's
-//! darkness there, and past the densest glyph the cell background itself shades toward black.
+//! A fixed 16:9 frame covered by a 213 × 60 grid of 1:2 character cells, white paper, no colour.
+//! Layer 1 is the image, reproduced by tone matching: every cell picks a glyph whose measured ink
+//! coverage matches the image's darkness there, and past the densest glyph the cell background
+//! itself darkens, so white fades through sparse ASCII and dense ASCII into a solid black core.
+//! Bass makes it breathe, beats send shockwaves out of the core, loudness bleeds the fades, highs
+//! make the glyphs flicker. Layer 2 is the canvas: the white paper is itself light-grey glyphs, all
+//! draining into the core (speed ∝ 1/r), denser and faster as they close in, turning into white
+//! `- \ | /` streaks near the core and dissolving into it, refilled at the rim as fast as they drain.
 //!
-//! Audio: bass → the element pulses around its core; beats → shockwave ripples from the core;
-//! level → the soft fades bleed outward; highs → glyphs flicker between same-density characters.
-//!
-//! Canvas flow: the white canvas is ASCII too, draining into the black core along a gentle
-//! spiral — crawling far out, rushing in near the core as streaks, sparse far out and denser
-//! near the core, morphing as they go. Louder music pulls harder; big beats surge. (Computed
-//! per cell from a stream function rather than simulated particles, so the phone's GPU shader
-//! draws exactly the same thing.)
+//! The simulation is in cell units, so it doesn't depend on the drawing size: the grid is drawn
+//! from glyph masks at 6 × 12, 9 × 18 or 12 × 24 px (whichever is closest to the screen size), and
+//! coverage is measured from those exact masks.
 
-use rust_glass::Painter;
+use std::sync::Arc;
+
 use rust_glass::prelude::*;
+use rust_glass::{ImageId, Painter};
+use rustfft::num_complex::Complex64;
+use rustfft::{Fft, FftPlanner};
 
-use crate::viz::Frame;
-
-pub const LEVELS: usize = 96;
-pub const VARIANTS: usize = 3;
+/// Glyphs: printable ASCII 33..=126; glyph `i` is `chr(33 + i)`.
+pub const GLYPHS: usize = 94;
+/// A blank cell.
+pub const SPACE: u8 = 255;
+/// Tone steps in the glyph lookup table (§7.4).
+const LEVELS: usize = 96;
+const ASPECT: f64 = 2.0;
+/// Streak glyph by screen direction (y down): 0° '-', 45° '\', 90° '|', 135° '/' (§8.7).
+const STREAK: [u8; 4] = [b'-' - 33, b'\\' - 33, b'|' - 33, b'/' - 33];
 const ATLAS_COLS: usize = 16;
-const GLYPHS: usize = 94;
-const TAU: f32 = std::f32::consts::TAU;
 
-/// Glyph indices sorted lightest → densest ink (from gen.py).
-const RAMP: [u8; GLYPHS] = [
-    63, 13, 12, 6, 11, 25, 93, 1, 62, 61, 26, 0, 9, 81, 10, 59, 14, 7, 8, 28, 27, 29, 91, 30, 75, 66, 85, 72, 60, 58, 89, 43, 22, 87, 73, 83, 69, 82, 51, 16, 92, 41, 56, 90, 77, 84,
-    34, 40, 88, 37, 4, 78, 17, 86, 18, 53, 68, 74, 71, 20, 57, 64, 19, 50, 55, 47, 36, 38, 76, 3, 79, 32, 80, 65, 67, 52, 42, 5, 21, 24, 39, 46, 70, 35, 2, 49, 15, 23, 48, 33,
-    54, 44, 45, 31,
-];
+/* ───────────── Parameters (§10) ───────────── */
 
-/// design.toml [params], same names and defaults.
+/// `design.toml` `[params]`, same names and values.
 #[derive(Clone, Debug)]
 pub struct Params {
-    pub scale: f32,
-    pub threshold: f32,
-    pub gamma: f32,
-    pub cell_aspect: f32,
-    pub pulse: f32,
-    pub ripple: f32,
-    pub bleed: f32,
-    pub churn: f32,
+    /// "pixel" style: solid grey cells instead of glyphs.
+    pub pixel: bool,
+    pub scale: f64,
+    pub threshold: f64,
+    pub gamma: f64,
+    pub variants: usize,
+    pub pulse: f64,
+    pub ripple: f64,
+    pub bleed: f64,
+    pub churn: f64,
     pub canvas: bool,
-    pub density: f32,
-    pub canvas_tone: f32,
-    pub flow: f32,
-    pub travel: f32,
-    pub swirl: f32,
-    pub streak: f32,
-    pub trail: f32,
-    pub surge: f32,
-    pub densify: f32,
-    pub spread: f32,
-    pub morph: f32,
-    /// Grid columns per 1280 px of width (213 → 6×12 px cells).
-    pub columns_per_1280: f32,
+    pub density: f64,
+    pub canvas_tone: f64,
+    pub flow: f64,
+    pub travel: f64,
+    pub swirl: f64,
+    pub streak: f64,
+    pub trail: usize,
+    pub surge: f64,
+    pub densify: f64,
+    pub spread: f64,
+    pub morph: f64,
+    pub seed: u64,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params {
+        Self {
+            pixel: false,
             scale: 0.95,
             threshold: 0.02,
             gamma: 1.0,
-            cell_aspect: 2.0,
+            variants: 3,
             pulse: 0.05,
             ripple: 1.0,
             bleed: 0.6,
@@ -77,610 +81,925 @@ impl Default for Params {
             travel: 14.0,
             swirl: 0.3,
             streak: 35.0,
-            trail: 4.0,
+            trail: 4,
             surge: 2.0,
             densify: 1.0,
             spread: 0.25,
             morph: 1.5,
-            columns_per_1280: 213.0,
+            seed: 7,
         }
     }
 }
 
-/* ───────────── The image ───────────── */
+/// The 16:9 grid (§3.1): 213 columns, 60 rows.
+pub const GRID: (usize, usize) = (213, 60);
 
-/// The element: darkness 0..1 (paper subtracted so white is exactly 0), its pivot (centre of the
-/// solid core, image pixels) and the core's radius.
-pub struct Element {
-    pub w: usize,
-    pub h: usize,
-    pub dark: Vec<f32>,
-    pub pivot: (f32, f32),
-    pub core_px: f32,
+/* ───────────── Random numbers ───────────── */
+
+/// xoshiro256**, seeded through splitmix64 (§2: any good seeded PRNG, same distributions).
+#[derive(Clone)]
+pub struct Rng([u64; 4]);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        let mut z = seed;
+        let mut s = [0u64; 4];
+        for v in &mut s {
+            z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut x = z;
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            *v = x ^ (x >> 31);
+        }
+        Self(s)
+    }
+    fn next(&mut self) -> u64 {
+        let s = &mut self.0;
+        let out = s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
+        let t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = s[3].rotate_left(45);
+        out
+    }
+    /// Uniform [0, 1).
+    pub fn random(&mut self) -> f64 {
+        (self.next() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+    fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.random()
+    }
+    /// Uniform integer in [0, n).
+    fn below(&mut self, n: usize) -> usize {
+        ((self.random() * n as f64) as usize).min(n - 1)
+    }
+    /// Poisson(λ), exactly: a sum of Poisson draws of at most λ = 30 each (Knuth's method).
+    pub fn poisson(&mut self, lambda: f64) -> usize {
+        let mut left = lambda.max(0.0);
+        let mut n = 0;
+        while left > 0.0 {
+            let l = left.min(30.0);
+            left -= l;
+            let limit = (-l).exp();
+            let mut p = 1.0;
+            loop {
+                p *= self.random();
+                if p <= limit {
+                    break;
+                }
+                n += 1;
+            }
+        }
+        n
+    }
 }
 
-impl Element {
+/* ───────────── Glyph masks and coverage (§4) ───────────── */
+
+/// The glyph masks at one cell size (assets/ascii, made by gen.py the way pygame renders text:
+/// the full line box, centred in the cell and clipped). Coverage is measured from these masks.
+pub struct Masks {
+    pub cw: usize,
+    pub ch: usize,
+    /// White glyphs, alpha = mask; 16 slots across, each (cw + 2) × (ch + 2) with the glyph at +1.
+    pub atlas_w: u32,
+    pub atlas_h: u32,
+    pub atlas: Vec<u8>,
+    pub cov: [f64; GLYPHS],
+}
+
+impl Masks {
+    /// Cell widths there are masks for (cell height = 2 × width).
+    pub const SIZES: [usize; 3] = [6, 9, 12];
+
+    pub fn load(cw: usize) -> Self {
+        let png: &[u8] = match cw {
+            6 => include_bytes!("../assets/ascii/ascii-atlas-6x12.png"),
+            9 => include_bytes!("../assets/ascii/ascii-atlas-9x18.png"),
+            _ => include_bytes!("../assets/ascii/ascii-atlas-12x24.png"),
+        };
+        let cw = if Self::SIZES.contains(&cw) { cw } else { 12 };
+        let ch = cw * 2;
+        let img = image::load_from_memory(png).expect("bundled glyph atlas").to_rgba8();
+        let (atlas_w, atlas_h) = img.dimensions();
+        let atlas = img.into_raw();
+        let mut cov = [0.0; GLYPHS];
+        for (i, c) in cov.iter_mut().enumerate() {
+            let (x0, y0) = Self::slot(i, cw, ch);
+            let mut sum = 0u64;
+            for y in 0..ch {
+                for x in 0..cw {
+                    sum += atlas[((y0 + y) * atlas_w as usize + x0 + x) * 4 + 3] as u64;
+                }
+            }
+            *c = sum as f64 / (cw * ch * 255) as f64;
+        }
+        Self { cw, ch, atlas_w, atlas_h, atlas, cov }
+    }
+
+    /// Top-left pixel of glyph `i` in the atlas.
+    pub fn slot(i: usize, cw: usize, ch: usize) -> (usize, usize) {
+        ((i % ATLAS_COLS) * (cw + 2) + 1, (i / ATLAS_COLS) * (ch + 2) + 1)
+    }
+
+    #[cfg(test)]
+    pub fn alpha(&self, g: usize, x: usize, y: usize) -> u8 {
+        let (x0, y0) = Self::slot(g, self.cw, self.ch);
+        self.atlas[((y0 + y) * self.atlas_w as usize + x0 + x) * 4 + 3]
+    }
+}
+
+/// For each tone level, the `variants` glyphs whose coverage is closest to it (§7.4); ties keep
+/// charset order. Level 0 is blank.
+pub fn build_lut(cov: &[f64; GLYPHS], variants: usize) -> (Vec<u8>, Vec<f64>) {
+    let max = cov.iter().cloned().fold(0.0, f64::max);
+    let mut chars = vec![SPACE; LEVELS * variants];
+    let mut covs = vec![0.0; LEVELS * variants];
+    let mut order: Vec<usize> = (0..GLYPHS).collect();
+    for k in 1..LEVELS {
+        let target = (k as f64 / (LEVELS - 1) as f64).min(max);
+        order.sort_by(|&a, &b| (cov[a] - target).abs().total_cmp(&(cov[b] - target).abs()).then(a.cmp(&b)));
+        for v in 0..variants {
+            chars[k * variants + v] = order[v] as u8;
+            covs[k * variants + v] = cov[order[v]];
+        }
+    }
+    (chars, covs)
+}
+
+/// The charset sorted lightest → densest ink (the canvas ramp, §8.6).
+pub fn ramp(cov: &[f64; GLYPHS]) -> [u8; GLYPHS] {
+    let mut order: Vec<usize> = (0..GLYPHS).collect();
+    order.sort_by(|&a, &b| cov[a].total_cmp(&cov[b]).then(a.cmp(&b)));
+    std::array::from_fn(|i| order[i] as u8)
+}
+
+/* ───────────── The image (§6) ───────────── */
+
+/// The image as darkness 0..1 with its paper subtracted (§6.1).
+pub struct Source {
+    pub w: usize,
+    pub h: usize,
+    pub dark: Vec<f64>,
+}
+
+/// numpy's default (linear) percentile.
+fn percentile(v: &mut [f64], q: f64) -> f64 {
+    v.sort_by(f64::total_cmp);
+    let pos = q / 100.0 * (v.len() - 1) as f64;
+    let lo = pos.floor() as usize;
+    let hi = (lo + 1).min(v.len() - 1);
+    v[lo] + (v[hi] - v[lo]) * (pos - lo as f64)
+}
+
+impl Source {
+    /// An original stand-in (a soft black mass on white) until the user picks an image.
     pub fn standin() -> Self {
-        Self::from_bytes(include_bytes!("../assets/ascii/element-default.png")).expect("bundled element")
+        Self::from_bytes(include_bytes!("../assets/ascii/element-default.png")).expect("bundled stand-in")
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Self, String> {
-        let img = image::load_from_memory(b).map_err(|e| format!("Can't read that image: {e}"))?;
-        Ok(Self::from_image(img))
+        Ok(Self::from_image(&image::load_from_memory(b).map_err(|e| e.to_string())?))
     }
 
-    pub fn from_image(img: image::DynamicImage) -> Self {
-        // Work at ≤512 px: plenty for a 213-column grid, quick to sample.
-        let img = img.resize(512, 512, image::imageops::FilterType::Triangle).to_rgba8();
-        let (w, h) = (img.width() as usize, img.height() as usize);
-        let mut dark = Vec::with_capacity(w * h);
-        for p in img.pixels() {
-            let [r, g, b, a] = p.0;
-            let lum = (r as f32 + g as f32 + b as f32) / (3.0 * 255.0);
-            let a = a as f32 / 255.0;
-            dark.push(1.0 - (lum * a + (1.0 - a)));
+    pub fn from_image(img: &image::DynamicImage) -> Self {
+        // Very large pictures are scaled down first (the design samples a ≤ 2 × 213-cell map anyway).
+        let img = if img.width().max(img.height()) > 2048 { img.resize(2048, 2048, image::imageops::FilterType::Triangle) } else { img.clone() };
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+        let mut dark = vec![0.0; w * h];
+        for (i, p) in rgba.pixels().enumerate() {
+            let lum = (p[0] as f64 + p[1] as f64 + p[2] as f64) / 3.0 / 255.0;
+            let a = p[3] as f64 / 255.0;
+            dark[i] = 1.0 - (lum * a + (1.0 - a));
         }
-        // The paper: 75th percentile of an 8-px border's darkness.
-        let mut border: Vec<f32> = Vec::new();
+        let b = 8.min(h).min(w);
+        let mut border = Vec::with_capacity(2 * b * (w + h));
+        for y in (0..b).chain(h - b..h) {
+            border.extend_from_slice(&dark[y * w..(y + 1) * w]);
+        }
         for y in 0..h {
-            for x in 0..w {
-                if x < 8 || y < 8 || x + 8 >= w || y + 8 >= h {
-                    border.push(dark[y * w + x]);
-                }
-            }
+            border.extend_from_slice(&dark[y * w..y * w + b]);
+            border.extend_from_slice(&dark[y * w + w - b..(y + 1) * w]);
         }
-        border.sort_by(f32::total_cmp);
-        let paper = border.get(border.len() * 3 / 4).copied().unwrap_or(0.0).min(0.95);
-        for d in dark.iter_mut() {
+        let paper = percentile(&mut border, 75.0);
+        for d in &mut dark {
             *d = ((*d - paper) / (1.0 - paper)).clamp(0.0, 1.0);
         }
-        let (mut sx, mut sy, mut sw, mut solid) = (0.0f64, 0.0f64, 0.0f64, 0usize);
-        for y in 0..h {
-            for x in 0..w {
-                let d = dark[y * w + x];
-                let wt = (d as f64).powi(6);
-                sx += x as f64 * wt;
-                sy += y as f64 * wt;
-                sw += wt;
-                if d > 0.85 {
-                    solid += 1;
-                }
-            }
-        }
-        let pivot = if sw > 0.0 { ((sx / sw) as f32 + 0.5, (sy / sw) as f32 + 0.5) } else { (w as f32 / 2.0, h as f32 / 2.0) };
-        let core_px = (solid as f32 / std::f32::consts::PI).sqrt();
-        Element { w, h, dark, pivot, core_px }
+        Self { w, h, dark }
     }
 
-    /// Bilinear sample at image pixel coords; outside is white (0).
-    fn sample(&self, x: f32, y: f32) -> f32 {
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let at = |xi: i32, yi: i32| -> f32 {
-            if xi < 0 || yi < 0 || xi >= self.w as i32 || yi >= self.h as i32 { 0.0 } else { self.dark[yi as usize * self.w + xi as usize] }
-        };
-        let (xi, yi) = (x0 as i32, y0 as i32);
-        let top = at(xi, yi) * (1.0 - fx) + at(xi + 1, yi) * fx;
-        let bot = at(xi, yi + 1) * (1.0 - fx) + at(xi + 1, yi + 1) * fx;
-        top * (1.0 - fy) + bot * fy
+    /// The centre of the solid core: weights = darkness⁶, integer pixel indices (§6.2).
+    pub fn pivot(&self) -> (f64, f64) {
+        let (mut sx, mut sy, mut sw) = (0.0, 0.0, 0.0);
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let wgt = self.dark[y * self.w + x].powi(6);
+                sx += x as f64 * wgt;
+                sy += y as f64 * wgt;
+                sw += wgt;
+            }
+        }
+        if sw > 0.0 { (sx / sw, sy / sw) } else { (self.w as f64 / 2.0, self.h as f64 / 2.0) }
     }
 }
 
-/* ───────────── Small helpers ───────────── */
+/// Area-average downscale (§6.4). Returns (map, cols, rows).
+fn resample(src: &Source, rows: usize, cols: usize) -> (Vec<f64>, usize, usize) {
+    let (rows, cols) = (rows.min(src.h), cols.min(src.w));
+    // numpy.linspace(0, n, k + 1).astype(int)
+    let edges = |n: usize, k: usize| -> Vec<usize> {
+        let step = n as f64 / k as f64;
+        (0..=k).map(|i| if i == k { n } else { (i as f64 * step) as usize }).collect()
+    };
+    let (ys, xs) = (edges(src.h, rows), edges(src.w, cols));
+    let mut out = vec![0.0; rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            let mut s = 0.0;
+            for y in ys[r]..ys[r + 1] {
+                for x in xs[c]..xs[c + 1] {
+                    s += src.dark[y * src.w + x];
+                }
+            }
+            out[r * cols + c] = s / ((ys[r + 1] - ys[r]) * (xs[c + 1] - xs[c])) as f64;
+        }
+    }
+    (out, cols, rows)
+}
 
-/// Follows a signal: fast attack, slower release.
-#[derive(Clone, Copy)]
+/// Samples the map at float pixel coordinates; pixel i covers [i, i + 1), outside is 0 (§6.6).
+fn sample_bilinear(m: &[f64], w: usize, h: usize, x: f64, y: f64) -> f64 {
+    let p = |xi: usize, yi: usize| if xi == 0 || yi == 0 || xi > w || yi > h { 0.0 } else { m[(yi - 1) * w + xi - 1] };
+    let x = (x + 0.5).clamp(0.0, w as f64 + 1.0);
+    let y = (y + 0.5).clamp(0.0, h as f64 + 1.0);
+    let x0 = (x.floor() as usize).min(w);
+    let y0 = (y.floor() as usize).min(h);
+    let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+    let top = p(x0, y0) * (1.0 - fx) + p(x0 + 1, y0) * fx;
+    let bot = p(x0, y0 + 1) * (1.0 - fx) + p(x0 + 1, y0 + 1) * fx;
+    top * (1.0 - fy) + bot * fy
+}
+
+/* ───────────── Audio (§5) ───────────── */
+
+/// The audio window: 2048 samples.
+pub const WINDOW: usize = 2048;
+
+/// RMS level and 32 log bands, 0..1 (§5.2, §5.3).
+pub struct Analysis {
+    fft: Arc<dyn Fft<f64>>,
+    window: Vec<f64>,
+    buf: Vec<Complex64>,
+}
+
+impl Default for Analysis {
+    fn default() -> Self {
+        let n = WINDOW;
+        let window = (0..n).map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos()).collect();
+        Self { fft: FftPlanner::new().plan_fft_forward(n), window, buf: vec![Complex64::default(); n] }
+    }
+}
+
+impl Analysis {
+    pub fn level(samples: &[f32]) -> f64 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        (samples.iter().map(|&s| s as f64 * s as f64).sum::<f64>() / samples.len() as f64).sqrt()
+    }
+
+    pub fn spectrum(&mut self, samples: &[f32], sr: f64) -> [f64; 32] {
+        const BANDS: usize = 32;
+        let mut out = [0.0; BANDS];
+        let n = samples.len();
+        if n != WINDOW {
+            return out;
+        }
+        for i in 0..n {
+            self.buf[i] = Complex64::new(samples[i] as f64 * self.window[i], 0.0);
+        }
+        self.fft.process(&mut self.buf);
+        let bins = n / 2 + 1;
+        let mag: Vec<f64> = self.buf[..bins].iter().map(|c| c.norm() / (n as f64 * 0.25)).collect();
+        let val = 1.0 / (n as f64 * (1.0 / sr));
+        let freq = |k: usize| k as f64 * val;
+        // numpy.geomspace(40, min(16000, sr / 2), 33)
+        let (start, stop) = (40.0f64, 16000f64.min(sr / 2.0));
+        let (ls, le) = (start.log10(), stop.log10());
+        let step = (le - ls) / BANDS as f64;
+        let edges: Vec<f64> = (0..=BANDS)
+            .map(|i| match i {
+                0 => start,
+                i if i == BANDS => stop,
+                i => 10f64.powf(i as f64 * step + ls),
+            })
+            .collect();
+        let idx: Vec<usize> = edges.iter().map(|&e| (0..bins).find(|&k| freq(k) >= e).unwrap_or(bins).min(bins - 1)).collect();
+        for (i, o) in out.iter_mut().enumerate() {
+            let (lo, hi) = (idx[i], idx[i + 1].max(idx[i] + 1));
+            let raw = mag[lo..hi].iter().cloned().fold(f64::MIN, f64::max);
+            let db = 20.0 * (raw + 1e-12).log10();
+            *o = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+        }
+        out
+    }
+}
+
+/// Fast attack, slower release, frame-rate independent (§5.4).
+#[derive(Clone, Copy, Default)]
 struct Envelope {
-    attack: f32,
-    release: f32,
-    value: f32,
+    attack: f64,
+    release: f64,
+    value: f64,
 }
 
 impl Envelope {
-    const fn new(attack: f32, release: f32) -> Self {
-        Envelope { attack, release, value: 0.0 }
+    const fn new(attack: f64, release: f64) -> Self {
+        Self { attack, release, value: 0.0 }
     }
-    fn step(&mut self, x: f32, dt: f32) -> f32 {
+    fn step(&mut self, x: f64, dt: f64) -> f64 {
         let rate = if x > self.value { self.attack } else { self.release };
         self.value += (x - self.value) * (1.0 - (-dt * rate).exp());
         self.value
     }
 }
 
-#[inline]
-pub fn hash3(a: i32, b: i32, c: i32) -> f32 {
-    let mut h = (a as u32).wrapping_mul(0x8da6_b343) ^ (b as u32).wrapping_mul(0xd816_3841) ^ (c as u32).wrapping_mul(0xcb1a_b31f);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0x5bd1_e995);
-    h ^= h >> 15;
-    (h & 0x00ff_ffff) as f32 / 16_777_216.0
+/// One frame of sound: the latest 2048 mono samples and their rate, or nothing.
+pub struct Audio<'a> {
+    pub samples: &'a [f32],
+    pub rate: u32,
 }
 
-fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// What the music did this frame (§5.5).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Heard {
+    pub bass: f64,
+    pub level: f64,
+    pub highs: f64,
+    pub beat: f64,
 }
 
-/// The geometry of one frame: grid, where the element sits, and the flow's frame.
-#[derive(Clone, Copy, Debug)]
-pub struct Layout {
+/* ───────────── The design ───────────── */
+
+pub struct Aths {
+    pub params: Params,
+    source: Source,
+    pivot: (f64, f64),
+    core: usize,
+    analysis: Analysis,
+    rng: Rng,
+    // glyphs
+    lut_chars: Vec<u8>,
+    lut_cov: Vec<f64>,
+    // grid (§6.3–6.5)
     pub cols: usize,
     pub rows: usize,
-    pub cell_w: f32,
-    pub cell_h: f32,
-    /// Element placement in cells: origin and size (columns × rows).
-    pub ex: f32,
-    pub ey: f32,
-    pub ecols: f32,
-    pub erows: f32,
-    /// Flow frame, in cell-width units (y scaled by the cell aspect so circles are round).
-    pub pivot: (f32, f32),
-    pub core: f32,
-    pub far: f32,
-}
-
-pub fn layout(area_w: f32, area_h: f32, el: &Element, p: &Params) -> Layout {
-    let cols = ((area_w / 1280.0 * p.columns_per_1280).round() as usize).max(20);
-    let cell_w = area_w / cols as f32;
-    let cell_h = cell_w * p.cell_aspect;
-    let rows = ((area_h / cell_h).round() as usize).max(10);
-    let (iw, ih) = (el.w as f32, el.h as f32);
-    let mut erows = (rows as f32 * p.scale).round().clamp(1.0, rows as f32);
-    let mut ecols = (erows * p.cell_aspect * iw / ih).round().max(1.0);
-    if ecols > cols as f32 {
-        ecols = cols as f32;
-        erows = (ecols * ih / (iw * p.cell_aspect)).round().max(1.0);
-    }
-    let ex = (cols as f32 - ecols) / 2.0;
-    let ey = (rows as f32 - erows) / 2.0;
-    let px_to_cells = ecols / iw;
-    let pivot = (ex + el.pivot.0 * px_to_cells, (ey + el.pivot.1 * erows / ih) * p.cell_aspect);
-    let core = el.core_px * px_to_cells;
-    let (w, h) = (cols as f32, rows as f32 * p.cell_aspect);
-    let far = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter().map(|(x, y)| ((x - pivot.0).powi(2) + (y - pivot.1).powi(2)).sqrt()).fold(0.0, f32::max);
-    Layout { cols, rows, cell_w, cell_h, ex, ey, ecols, erows, pivot, core, far: far.max(core + 4.0) }
-}
-
-/// Audio-derived state for one frame (also what the phone's shader gets as uniforms).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Drive {
-    pub t: f32,
-    pub bass: f32,
-    pub level: f32,
-    pub highs: f32,
-    /// How far the canvas has drained, in journeys (0..∞).
-    pub progress: f32,
-    pub pull: f32,
-}
-
-/// What one cell shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cell {
-    /// Glyph index into the atlas, or None for blank.
-    pub glyph: Option<u8>,
-    /// Glyph grey (0 black … 1 white).
-    pub fg: f32,
-    /// Background grey.
-    pub bg: f32,
-}
-
-pub struct Ascii {
-    pub params: Params,
-    pub element: Element,
-    lut: Vec<[u8; 2]>, // [glyph, coverage*255] per (variant * LEVELS + level)
-    atlas: Option<ImageId>,
+    map: Vec<f64>,
+    map_w: usize,
+    map_h: usize,
+    map_scale: (f64, f64),
+    dx: Vec<f64>,
+    dy: Vec<f64>,
+    dist: Vec<f64>,
+    img_diag: f64,
+    phase: Vec<f64>,
+    flicker: Vec<u8>,
+    // listening
     bass: Envelope,
-    bass_slow: Envelope,
+    slow: Envelope,
     level: Envelope,
     highs: Envelope,
     surge: Envelope,
-    ripples: Vec<(f32, f32)>,
-    last_beat: f32,
-    progress: f32,
-    last_t: Option<f32>,
-    pub dt: f32,
-    flow: CanvasFlow,
+    ripples: Vec<(f64, f64)>,
+    last_beat: f64,
+    pub flow: CanvasFlow,
+    /// Seconds since start (accumulated frame times).
+    pub t: f64,
+    /// This frame's cells: glyph (or [`SPACE`]), foreground and background grey 0..255.
+    pub chars: Vec<u8>,
+    pub fg: Vec<u8>,
+    pub bg: Vec<u8>,
+    pub heard: Heard,
+    d: Vec<f64>,
+    bg_lum: Vec<f64>,
+    weight: Vec<f64>,
+    // drawing
+    masks: Option<Masks>,
+    atlas: Option<ImageId>,
 }
 
-impl Ascii {
-    pub fn new(element: Element) -> Self {
-        let lut_img = image::load_from_memory(include_bytes!("../assets/ascii/ascii-lut.png")).expect("bundled LUT").to_rgba8();
-        let mut lut = vec![[255u8, 0u8]; LEVELS * VARIANTS];
-        for v in 0..VARIANTS {
-            for l in 0..LEVELS {
-                let p = lut_img.get_pixel(l as u32, v as u32).0;
-                lut[v * LEVELS + l] = [p[0], p[1]];
-            }
-        }
-        Ascii {
-            params: Params::default(),
-            element,
-            lut,
-            atlas: None,
+impl Aths {
+    /// The design for `source` on a `cols × rows` grid, with glyph coverage `cov`.
+    pub fn new(source: Source, params: Params, cols: usize, rows: usize, cov: &[f64; GLYPHS]) -> Self {
+        let mut rng = Rng::new(params.seed);
+        let flow = CanvasFlow::new(&mut rng, &params);
+        let pivot = source.pivot();
+        let core = source.dark.iter().filter(|&&d| d > 0.85).count();
+        let mut a = Self {
+            params,
+            source,
+            pivot,
+            core,
+            analysis: Analysis::default(),
+            rng,
+            lut_chars: vec![],
+            lut_cov: vec![],
+            cols: 0,
+            rows: 0,
+            map: vec![],
+            map_w: 0,
+            map_h: 0,
+            map_scale: (1.0, 1.0),
+            dx: vec![],
+            dy: vec![],
+            dist: vec![],
+            img_diag: 1.0,
+            phase: vec![],
+            flicker: vec![],
             bass: Envelope::new(30.0, 6.0),
-            bass_slow: Envelope::new(2.0, 2.0),
+            slow: Envelope::new(2.0, 2.0),
             level: Envelope::new(10.0, 2.0),
             highs: Envelope::new(20.0, 4.0),
             surge: Envelope::new(40.0, 2.5),
-            ripples: Vec::new(),
+            ripples: vec![],
             last_beat: -1.0,
-            progress: 0.0,
-            last_t: None,
-            dt: 1.0 / 60.0,
-            flow: CanvasFlow::new(7),
-        }
+            flow,
+            t: 0.0,
+            chars: vec![],
+            fg: vec![],
+            bg: vec![],
+            heard: Heard::default(),
+            d: vec![],
+            bg_lum: vec![],
+            weight: vec![],
+            masks: None,
+            atlas: None,
+        };
+        a.set_coverage(cov);
+        a.setup(cols, rows);
+        a
     }
 
-    /// Listen: envelopes, beats (→ ripples, surges) and the drain's progress.
-    pub fn step(&mut self, t: f32, f: &Frame) -> Drive {
-        let dt = self.last_t.map(|l| (t - l).clamp(1e-3, 0.1)).unwrap_or(1.0 / 60.0);
-        self.last_t = Some(t);
-        self.dt = dt;
+    /// The tone LUT and canvas ramp for glyphs with these coverages (when the mask size changes).
+    pub fn set_coverage(&mut self, cov: &[f64; GLYPHS]) {
+        let v = self.params.variants.max(1);
+        (self.lut_chars, self.lut_cov) = build_lut(cov, v);
+        self.flow.ramp = ramp(cov);
+    }
+
+    /// Places the element on the grid and fills the canvas (§6.3–6.5, §8.3).
+    pub fn setup(&mut self, cols: usize, rows: usize) {
         let p = &self.params;
-        let bass_in = f.bands[..4].iter().sum::<f32>() / 4.0;
-        let highs_in = f.bands[14..].iter().sum::<f32>() / 10.0;
-        let bass = self.bass.step(bass_in, dt);
-        let slow = self.bass_slow.step(bass, dt);
-        let level = self.level.step((f.level * 3.0).min(1.0), dt);
-        let highs = self.highs.step(highs_in, dt);
+        let (img_w, img_h) = (self.source.w as f64, self.source.h as f64);
+        let mut rows_e = ((rows as f64 * p.scale).round_ties_even() as usize).min(rows).max(1);
+        let mut cols_e = ((rows_e as f64 * ASPECT * img_w / img_h).round_ties_even() as usize).max(1);
+        if cols_e > cols {
+            cols_e = cols;
+            rows_e = ((cols_e as f64 * img_h / (img_w * ASPECT)).round_ties_even() as usize).max(1);
+        }
+        let x0 = (cols as f64 - cols_e as f64) / 2.0;
+        let y0 = (rows as f64 - rows_e as f64) / 2.0;
+        (self.map, self.map_w, self.map_h) = resample(&self.source, rows_e * 2, cols_e * 2);
+        self.map_scale = (self.map_w as f64 / img_w, self.map_h as f64 / img_h);
+        let n = cols * rows;
+        self.dx = vec![0.0; n];
+        self.dy = vec![0.0; n];
+        self.dist = vec![0.0; n];
+        for r in 0..rows {
+            let cy = (r as f64 + 0.5 - y0) / rows_e as f64 * img_h;
+            for c in 0..cols {
+                let cx = (c as f64 + 0.5 - x0) / cols_e as f64 * img_w;
+                let i = r * cols + c;
+                self.dx[i] = cx - self.pivot.0;
+                self.dy[i] = cy - self.pivot.1;
+                self.dist[i] = self.dx[i].hypot(self.dy[i]);
+            }
+        }
+        self.img_diag = img_w.hypot(img_h);
+        self.phase = (0..n).map(|_| self.rng.random()).collect();
+        let v = self.params.variants.max(1);
+        self.flicker = (0..n).map(|_| self.rng.below(v) as u8).collect();
+        let px_to_cells = cols_e as f64 / img_w;
+        let pivot_c = (x0 + self.pivot.0 * px_to_cells, (y0 + self.pivot.1 * rows_e as f64 / img_h) * ASPECT);
+        let r_core = (self.core as f64 / std::f64::consts::PI).sqrt() * px_to_cells;
+        self.flow.setup(&mut self.rng, &self.params, cols, rows, pivot_c, r_core);
+        (self.cols, self.rows) = (cols, rows);
+        self.chars = vec![SPACE; n];
+        self.fg = vec![255; n];
+        self.bg = vec![255; n];
+        self.d = vec![0.0; n];
+        self.bg_lum = vec![255.0; n];
+        self.weight = vec![0.0; n];
+    }
+
+    /// Listening (§5.5).
+    fn listen(&mut self, t: f64, dt: f64, audio: Option<Audio>) -> Heard {
+        let dt = dt.max(1e-3);
+        let (spec, level) = match audio {
+            Some(a) => (self.analysis.spectrum(a.samples, a.rate as f64), Analysis::level(a.samples)),
+            None => ([0.0; 32], 0.0),
+        };
+        let bass = self.bass.step(spec[..5].iter().sum::<f64>() / 5.0, dt);
+        let slow = self.slow.step(bass, dt);
+        let lvl = self.level.step((level * 3.0).min(1.0), dt);
+        let highs = self.highs.step(spec[18..].iter().sum::<f64>() / 14.0, dt);
         let mut beat = 0.0;
         if bass - slow > 0.12 && t - self.last_beat > 0.25 {
             self.last_beat = t;
             beat = ((bass - slow) * 4.0).min(1.0);
-            if p.ripple > 0.0 {
+            if self.params.ripple > 0.0 {
                 self.ripples.push((t, beat));
             }
         }
-        self.ripples.retain(|(s, _)| t - s <= 1.2);
-        if self.ripples.len() > 6 {
-            let n = self.ripples.len() - 6;
-            self.ripples.drain(..n);
-        }
-        let surge = self.surge.step(beat, dt);
-        let pull = p.flow * (1.0 + 1.5 * level + p.surge * surge);
-        self.progress += dt * pull / p.travel.max(0.1);
-        Drive { t, bass, level, highs, progress: self.progress, pull }
+        Heard { bass, level: lvl, highs, beat }
     }
 
-    pub fn ripples(&self) -> &[(f32, f32)] {
-        &self.ripples
-    }
+    /// One frame: `dt` seconds since the last one, and the sound (§9).
+    pub fn frame(&mut self, dt: f64, audio: Option<Audio>) {
+        self.t += dt;
+        let t = self.t;
+        let h = self.listen(t, dt, audio);
+        self.heard = h;
+        let p = self.params.clone();
 
-    /// Darkness of the element seen through the pulse and the ripples, at a cell.
-    fn darkness(&self, lay: &Layout, d: &Drive, c: usize, r: usize) -> f32 {
-        let p = &self.params;
-        let el = &self.element;
-        let (iw, ih) = (el.w as f32, el.h as f32);
-        // Cell centre in image pixels, relative to the pivot.
-        let gx = (c as f32 + 0.5 - lay.ex) / lay.ecols * iw;
-        let gy = (r as f32 + 0.5 - lay.ey) / lay.erows * ih;
-        let (dx, dy) = (gx - el.pivot.0, gy - el.pivot.1);
-        let dist = (dx * dx + dy * dy).sqrt().max(1e-3);
-        let diag = (iw * iw + ih * ih).sqrt();
-        let mut off = 0.0;
-        let (speed, width, life) = (0.9 * diag, 0.04 * diag, 1.2);
-        for (start, strength) in &self.ripples {
-            let age = d.t - start;
-            if !(0.0..=life).contains(&age) {
-                continue;
+        // live shockwaves (§7.2)
+        let (speed, width, life) = (0.9 * self.img_diag, 0.04 * self.img_diag, 1.2);
+        self.ripples.retain(|&(start, _)| t - start <= life);
+        let rings: Vec<(f64, f64)> = self
+            .ripples
+            .iter()
+            .map(|&(start, strength)| {
+                let age = t - start;
+                let fade = (1.0 - age / life).powi(2);
+                (speed * age, 0.05 * self.img_diag * p.ripple * strength * fade)
+            })
+            .collect();
+
+        // the element (§7.1, §7.3, §7.5)
+        let s = 1.0 + p.pulse * h.bass;
+        let variants = p.variants.max(1);
+        let rate = p.churn * (0.3 + 6.0 * h.highs);
+        for i in 0..self.cols * self.rows {
+            let dist = self.dist[i];
+            let mut off = 0.0;
+            for &(ring, amp) in &rings {
+                off += amp * (-((dist - ring) / width).powi(2)).exp();
             }
-            let fade = (1.0 - age / life).powi(2);
-            let amp = 0.05 * diag * p.ripple * strength * fade;
-            off += amp * (-((dist - speed * age) / width).powi(2)).exp();
+            let factor = 1.0 / s - off / dist.max(1e-3);
+            let sx = (self.pivot.0 + self.dx[i] * factor) * self.map_scale.0;
+            let sy = (self.pivot.1 + self.dy[i] * factor) * self.map_scale.1;
+            let mut d = sample_bilinear(&self.map, self.map_w, self.map_h, sx, sy);
+            d = 1.0 - (1.0 - d).powf(1.0 + p.bleed * h.level);
+            d = d.clamp(0.0, 1.0).powf(p.gamma);
+            if d < p.threshold {
+                d = 0.0;
+            }
+            self.d[i] = d;
+            if p.pixel {
+                self.chars[i] = SPACE;
+                self.fg[i] = 255;
+                self.bg_lum[i] = 255.0 * (1.0 - d);
+            } else {
+                let level = (d * (LEVELS - 1) as f64).round_ties_even() as usize;
+                let step = (t * rate + self.phase[i]).floor() as i64;
+                let variant = (self.flicker[i] as i64 + step).rem_euclid(variants as i64) as usize;
+                let k = level * variants + variant;
+                let cov = self.lut_cov[k];
+                let ink = if d <= cov { d / cov.max(1e-6) } else { 1.0 };
+                let bgd = if d > cov { (d - cov) / (1.0 - cov).max(1e-6) } else { 0.0 };
+                self.chars[i] = self.lut_chars[k];
+                self.fg[i] = (255.0 * (1.0 - ink)).round_ties_even() as u8;
+                self.bg_lum[i] = 255.0 * (1.0 - bgd);
+            }
+            self.bg[i] = self.bg_lum[i].round_ties_even() as u8;
         }
-        let s = 1.0 + p.pulse * d.bass;
-        let factor = 1.0 / s - off / dist;
-        let mut v = el.sample(el.pivot.0 + dx * factor, el.pivot.1 + dy * factor);
-        v = 1.0 - (1.0 - v).powf(1.0 + p.bleed * d.level);
-        v = v.clamp(0.0, 1.0).powf(p.gamma);
-        if v < p.threshold { 0.0 } else { v }
-    }
 
-    /// Everything one cell shows (`flow` is this cell's canvas glyph, from `CanvasFlow::points`).
-    pub fn cell(&self, lay: &Layout, d: &Drive, c: usize, r: usize, flow: Option<(u8, f32)>) -> Cell {
-        let p = &self.params;
-        let dk = self.darkness(lay, d, c, r);
-        let level = (dk * (LEVELS - 1) as f32).round() as usize;
-        let rate = p.churn * (0.3 + 6.0 * d.highs);
-        let phase = hash3(c as i32, r as i32, 5);
-        let flick = (hash3(c as i32, r as i32, 6) * VARIANTS as f32) as i64;
-        let variant = ((flick + (d.t * rate + phase).floor() as i64).rem_euclid(VARIANTS as i64)) as usize;
-        let [g, cov] = self.lut[variant * LEVELS + level.min(LEVELS - 1)];
-        let cov = cov as f32 / 255.0;
-        let ink = if dk <= cov { dk / cov.max(1e-6) } else { 1.0 };
-        let bgd = if dk > cov { (dk - cov) / (1.0 - cov).max(1e-6) } else { 0.0 };
-        let bg = 1.0 - bgd;
-        let mut out = Cell { glyph: if g == 255 { None } else { Some(g) }, fg: 1.0 - ink, bg };
-        if let Some((cg, w)) = flow {
-            // Light grey on the paper, rising to white over the black; weak glyphs melt in.
-            let target = 1.0 - (1.0 - dk.sqrt()) * p.canvas_tone;
-            out.glyph = Some(cg);
-            out.fg = bg + (target - bg) * w;
-        }
-        out
-    }
-
-    /// Uploads the glyph atlas once.
-    pub fn prepare(&mut self, ctx: &mut Context) {
-        if self.atlas.is_none() {
-            let img = image::load_from_memory(include_bytes!("../assets/ascii/ascii-atlas.png")).expect("bundled atlas").to_rgba8();
-            let (w, h) = (img.width(), img.height());
-            self.atlas = Some(ctx.add_image(w, h, img.into_raw()));
-        }
-    }
-
-    /// Advances the canvas flow for this frame and lays its glyphs onto the grid.
-    pub fn flow_grid(&mut self, area: Rect, d: &Drive, dt: f32) -> (Layout, Vec<Option<(u8, f32)>>) {
-        let lay = layout(area.width(), area.height(), &self.element, &self.params);
-        let mut grid = vec![None; lay.cols * lay.rows];
-        if !self.params.canvas {
-            return (lay, grid);
-        }
-        let key = (lay.cols, lay.rows, (lay.pivot.0 * 10.0) as i32, (lay.pivot.1 * 10.0) as i32);
-        if self.flow.key != Some(key) {
-            self.flow.setup(&self.params, &lay);
-            self.flow.key = Some(key);
-        }
-        self.flow.update(&self.params, dt, d.pull, 1.0 + 3.0 * d.highs);
-        self.flow.points(&self.params, &lay, &mut grid);
-        (lay, grid)
-    }
-
-    pub fn draw(&self, painter: &mut Painter, area: Rect, d: &Drive, lay: &Layout, flow: &[Option<(u8, f32)>]) {
-        painter.fill(area, 0.0, Color::WHITE);
-        let Some(atlas) = self.atlas else { return };
-        let lay = *lay;
-        let rows_atlas = GLYPHS.div_ceil(ATLAS_COLS) as f32;
-        let (gw, gh) = (1.0 / ATLAS_COLS as f32, 1.0 / rows_atlas);
-        let oy = area.min.y + (area.height() - lay.rows as f32 * lay.cell_h) / 2.0;
-        for r in 0..lay.rows {
-            for c in 0..lay.cols {
-                let cell = self.cell(&lay, d, c, r, flow.get(r * lay.cols + c).copied().flatten());
-                let cr = rect(area.min.x + c as f32 * lay.cell_w, oy + r as f32 * lay.cell_h, lay.cell_w, lay.cell_h);
-                if cell.bg < 0.997 {
-                    painter.fill(cr.expand(0.3), 0.0, Color::gray(cell.bg));
-                }
-                if let Some(g) = cell.glyph {
-                    if (cell.fg - cell.bg).abs() < 0.004 {
-                        continue;
-                    }
-                    let (gx, gy) = ((g as usize % ATLAS_COLS) as f32, (g as usize / ATLAS_COLS) as f32);
-                    painter.image(cr, 0.0, atlas, rect(gx * gw, gy * gh, gw, gh), Color::gray(cell.fg));
+        // the canvas (§8.5, §8.8)
+        if p.canvas {
+            let dt = dt.min(0.1);
+            let surge = self.surge.step(h.beat, dt.max(1e-3));
+            let pull = p.flow * (1.0 + 1.5 * h.level + p.surge * surge);
+            self.flow.update(&mut self.rng, &p, dt, pull, 1.0 + 3.0 * h.highs);
+            self.weight.fill(0.0);
+            self.flow.points(&p, &mut self.weight, &mut self.chars);
+            for i in 0..self.cols * self.rows {
+                let w = self.weight[i];
+                if w > 0.0 {
+                    let target = 255.0 * (1.0 - (1.0 - self.d[i].sqrt()) * p.canvas_tone);
+                    self.fg[i] = (self.bg_lum[i] + (target - self.bg_lum[i]) * w).round_ties_even() as u8;
                 }
             }
         }
     }
+
+    /* ───── drawing ───── */
+
+    /// The 16:9 frame (in frame pixels) for masks of width `cw`: 1280 × 720 at 6 × 12 cells.
+    pub fn frame_size(&self, cw: usize) -> (f32, f32) {
+        let (rw, rh) = if self.cols >= self.rows * 2 { (1280.0, 720.0) } else { (720.0, 1280.0) };
+        (rw * cw as f32 / 6.0, rh * cw as f32 / 6.0)
+    }
+
+    /// Picks the glyph masks closest to the screen size of the frame and uploads their atlas.
+    pub fn prepare(&mut self, ctx: &mut Context, area: Rect) {
+        let ppp = ctx.pixels_per_point.max(0.5);
+        let (fw, fh) = self.frame_size(6);
+        let fit = (area.width() * ppp / fw).min(area.height() * ppp / fh);
+        let want = 6.0 * fit;
+        let cw = *Masks::SIZES.iter().min_by(|a, b| ((**a as f32) - want).abs().total_cmp(&((**b as f32) - want).abs())).unwrap();
+        if self.masks.as_ref().is_some_and(|m| m.cw == cw) && self.atlas.is_some() {
+            return;
+        }
+        let m = Masks::load(cw);
+        self.set_coverage(&m.cov);
+        if let Some(old) = self.atlas.take() {
+            ctx.remove_image(old);
+        }
+        self.atlas = Some(ctx.add_image(m.atlas_w, m.atlas_h, m.atlas.clone()));
+        self.masks = Some(m);
+    }
+
+    /// Draws the grid: the frame letterboxed into `area` (black around it), white paper, then each
+    /// cell's background and glyph (pixel = bg + (fg − bg) · mask, §4.4).
+    pub fn draw(&self, painter: &mut Painter, area: Rect) {
+        painter.fill(area, 0.0, Color::BLACK);
+        let (Some(m), Some(atlas)) = (&self.masks, self.atlas) else { return };
+        let (fw, fh) = self.frame_size(m.cw);
+        let s = (area.width() / fw).min(area.height() / fh);
+        let (ox, oy) = (area.min.x + (area.width() - fw * s) / 2.0, area.min.y + (area.height() - fh * s) / 2.0);
+        painter.fill(rect(ox, oy, fw * s, fh * s), 0.0, Color::WHITE);
+        let (cw, ch) = (m.cw as f32, m.ch as f32);
+        let gx = ((fw as usize - self.cols * m.cw) / 2) as f32;
+        let gy = ((fh as usize - self.rows * m.ch) / 2) as f32;
+        let (aw, ah) = (m.atlas_w as f32, m.atlas_h as f32);
+        let cell = |c: usize, r: usize| rect(ox + (gx + c as f32 * cw) * s, oy + (gy + r as f32 * ch) * s, cw * s, ch * s);
+        // Backgrounds: runs of equal grey per row, as one rectangle each.
+        for r in 0..self.rows {
+            let mut c = 0;
+            while c < self.cols {
+                let g = self.bg[r * self.cols + c];
+                let mut e = c + 1;
+                while e < self.cols && self.bg[r * self.cols + e] == g {
+                    e += 1;
+                }
+                if g < 255 {
+                    let a = cell(c, r);
+                    let b = cell(e - 1, r);
+                    painter.fill(rect(a.min.x, a.min.y, b.max.x - a.min.x, a.height()).expand(0.25), 0.0, Color::gray(g as f32 / 255.0));
+                }
+                c = e;
+            }
+        }
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let i = r * self.cols + c;
+                let g = self.chars[i];
+                if g == SPACE || self.fg[i] == self.bg[i] {
+                    continue;
+                }
+                let (sx, sy) = Masks::slot(g as usize, m.cw, m.ch);
+                let uv = rect(sx as f32 / aw, sy as f32 / ah, cw / aw, ch / ah);
+                painter.image(cell(c, r), 0.0, atlas, uv, Color::gray(self.fg[i] as f32 / 255.0));
+            }
+        }
+    }
+
+    /// Frees the glyph atlas.
+    pub fn release(&mut self, ctx: &mut Context) {
+        if let Some(id) = self.atlas.take() {
+            ctx.remove_image(id);
+        }
+        self.masks = None;
+    }
+
 }
 
+/* ───────────── The canvas flow (flow.py, §8) ───────────── */
 
-/* ───────────── Canvas flow (a port of flow.py) ───────────── */
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
-/// Streak glyph by screen direction (y down): 0° '-', 45° '\', 90° '|', 135° '/'.
-const STREAK: [u8; 4] = [b'-' - 33, b'\\' - 33, b'|' - 33, b'/' - 33];
-
-/// The white canvas as ASCII, flowing into the black core. Every canvas glyph is a particle; the
-/// field drains toward the core with speed ~ 1/r (evenly filled in steady state, crawling far
-/// out, rushing in near the core) and new glyphs enter at the rim as fast as they drain.
-/// Positions are in cell widths; a cell is `aspect` units tall.
+/// Every canvas glyph is a particle draining into the core. Units: 1 = a cell width; a cell is
+/// `ASPECT` units tall.
 pub struct CanvasFlow {
-    rng: u64,
-    jitter: Vec<f32>,
-    next_uid: u64,
-    pos: Vec<[f32; 2]>,
-    vel: Vec<[f32; 2]>,
-    seed: Vec<f32>,
-    uid: Vec<u64>,
-    tick: Vec<f32>,
-    pivot: [f32; 2],
-    r_core: f32,
-    r_kill: f32,
-    r_max: f32,
-    rho: f32,
-    base_c: f32,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    vx: Vec<f64>,
+    vy: Vec<f64>,
+    seed: Vec<f64>,
+    uid: Vec<i64>,
+    tick: Vec<f64>,
+    jitter: Vec<f64>,
+    next_uid: i64,
+    pub ramp: [u8; GLYPHS],
     cols: usize,
     rows: usize,
-    aspect: f32,
-    pub key: Option<(usize, usize, i32, i32)>,
+    pivot: (f64, f64),
+    r_core: f64,
+    r_kill: f64,
+    r_max: f64,
+    rho: f64,
+    base_c: f64,
 }
 
 impl CanvasFlow {
-    pub fn new(seed: u64) -> Self {
-        let mut f = CanvasFlow {
-            rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
-            jitter: Vec::new(),
-            next_uid: 0,
-            pos: vec![],
-            vel: vec![],
+    fn new(rng: &mut Rng, _p: &Params) -> Self {
+        Self {
+            x: vec![],
+            y: vec![],
+            vx: vec![],
+            vy: vec![],
             seed: vec![],
             uid: vec![],
             tick: vec![],
-            pivot: [0.0; 2],
-            r_core: 1.0,
-            r_kill: 0.1,
-            r_max: 10.0,
-            rho: 0.1,
-            base_c: 1.0,
+            jitter: (0..4096).map(|_| rng.random()).collect(),
+            next_uid: 0,
+            ramp: std::array::from_fn(|i| i as u8),
             cols: 1,
             rows: 1,
-            aspect: 2.0,
-            key: None,
-        };
-        f.jitter = (0..4096).map(|_| f.random()).collect();
-        f
-    }
-
-    fn random(&mut self) -> f32 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        (self.rng >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    fn poisson(&mut self, lambda: f32) -> usize {
-        if lambda <= 0.0 {
-            return 0;
-        }
-        if lambda > 30.0 {
-            // Normal approximation.
-            let (u1, u2) = (self.random().max(1e-7), self.random());
-            let z = (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos();
-            return (lambda + z * lambda.sqrt()).round().max(0.0) as usize;
-        }
-        let l = (-lambda).exp();
-        let (mut k, mut p) = (0usize, 1.0f32);
-        loop {
-            p *= self.random();
-            if p <= l {
-                return k;
-            }
-            k += 1;
+            pivot: (0.0, 0.0),
+            r_core: 1.0,
+            r_kill: 0.12,
+            r_max: 1.0,
+            rho: 0.0,
+            base_c: 1.0,
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.pos.len()
+        self.x.len()
     }
 
-    pub fn setup(&mut self, p: &Params, lay: &Layout) {
-        self.cols = lay.cols;
-        self.rows = lay.rows;
-        self.aspect = p.cell_aspect;
-        self.pivot = [lay.pivot.0, lay.pivot.1];
-        self.r_core = lay.core.max(1.0);
+    #[cfg(test)]
+    pub fn r_core(&self) -> f64 {
+        self.r_core
+    }
+
+    #[cfg(test)]
+    pub fn r_max(&self) -> f64 {
+        self.r_max
+    }
+
+    #[cfg(test)]
+    pub fn base_c(&self) -> f64 {
+        self.base_c
+    }
+
+    #[cfg(test)]
+    pub fn pivot(&self) -> (f64, f64) {
+        self.pivot
+    }
+
+    fn setup(&mut self, rng: &mut Rng, p: &Params, cols: usize, rows: usize, pivot: (f64, f64), r_core: f64) {
+        (self.cols, self.rows, self.pivot) = (cols, rows, pivot);
+        self.r_core = r_core.max(1.0);
         self.r_kill = 0.12 * self.r_core;
-        let (w, h) = (lay.cols as f32, lay.rows as f32 * self.aspect);
-        self.r_max = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter().map(|(x, y)| ((x - self.pivot[0]).powi(2) + (y - self.pivot[1]).powi(2)).sqrt()).fold(0.0, f32::max) + 2.0;
-        self.rho = p.density / self.aspect;
+        let (w, h) = (cols as f64, rows as f64 * ASPECT);
+        self.r_max = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter().map(|&(x, y)| (x - pivot.0).hypot(y - pivot.1)).fold(0.0, f64::max) + 2.0;
+        self.rho = p.density / ASPECT;
         self.base_c = self.r_max * self.r_max / (2.0 * p.travel.max(0.5));
-        self.pos.clear();
-        self.vel.clear();
-        self.seed.clear();
+        for v in [&mut self.x, &mut self.y, &mut self.vx, &mut self.vy, &mut self.seed, &mut self.tick] {
+            v.clear();
+        }
         self.uid.clear();
-        self.tick.clear();
-        // Start with a full canvas: uniform density over the whole disc.
-        let n = (self.rho * std::f32::consts::PI * (self.r_max.powi(2) - self.r_kill.powi(2))) as usize;
-        for _ in 0..n {
-            let (a, b) = (self.r_kill.powi(2), self.r_max.powi(2));
-            let r = (a + (b - a) * self.random()).sqrt();
-            let ang = self.random() * TAU;
-            self.add(r, ang);
+        let n = (self.rho * std::f64::consts::PI * (self.r_max.powi(2) - self.r_kill.powi(2))) as usize;
+        let (k2, m2) = (self.r_kill.powi(2), self.r_max.powi(2));
+        let r: Vec<f64> = (0..n).map(|_| rng.uniform(k2, m2).sqrt()).collect();
+        let ang: Vec<f64> = (0..n).map(|_| rng.uniform(0.0, std::f64::consts::TAU)).collect();
+        self.add(rng, &r, &ang);
+    }
+
+    fn add(&mut self, rng: &mut Rng, r: &[f64], ang: &[f64]) {
+        for (&r, &a) in r.iter().zip(ang) {
+            self.x.push(self.pivot.0 + a.cos() * r);
+            self.y.push(self.pivot.1 + a.sin() * r);
+            self.vx.push(0.0);
+            self.vy.push(0.0);
+        }
+        for _ in r {
+            self.seed.push(rng.random());
+        }
+        for _ in r {
+            self.uid.push(self.next_uid);
+            self.next_uid += 1;
+        }
+        for _ in r {
+            self.tick.push(rng.random());
         }
     }
 
-    fn add(&mut self, r: f32, ang: f32) {
-        self.pos.push([self.pivot[0] + ang.cos() * r, self.pivot[1] + ang.sin() * r]);
-        self.vel.push([0.0, 0.0]);
-        let s = self.random();
-        self.seed.push(s);
-        self.uid.push(self.next_uid);
-        self.next_uid += 1;
-        let t = self.random();
-        self.tick.push(t);
+    /// 0 at the rim, 1 at the core's edge.
+    fn closeness(&self, r: f64) -> f64 {
+        ((self.r_max - r) / (self.r_max - self.r_core)).clamp(0.0, 1.0)
     }
 
-    /// 0 at the far edge, 1 at the core's rim.
-    fn closeness(&self, r: f32) -> f32 {
-        ((self.r_max - r) / (self.r_max - self.r_core).max(1e-3)).clamp(0.0, 1.0)
-    }
-
-    /// Advance the drain: `pull` scales its speed (1 = calm; music pushes it higher), `morph`
-    /// how fast characters change.
-    pub fn update(&mut self, p: &Params, dt: f32, pull: f32, morph: f32) {
+    /// Advances the drain (§8.5).
+    fn update(&mut self, rng: &mut Rng, p: &Params, dt: f64, pull: f64, morph: f64) {
         if dt > 0.0 && morph > 0.0 {
-            for i in 0..self.pos.len() {
-                let r = ((self.pos[i][0] - self.pivot[0]).powi(2) + (self.pos[i][1] - self.pivot[1]).powi(2)).sqrt();
+            for i in 0..self.x.len() {
+                let r = (self.x[i] - self.pivot.0).hypot(self.y[i] - self.pivot.1);
                 self.tick[i] += dt * p.morph * morph * (1.0 + 5.0 * self.closeness(r).powi(2));
             }
         }
         if pull <= 0.0 || dt <= 0.0 {
-            self.vel.iter_mut().for_each(|v| *v = [0.0, 0.0]);
+            self.vx.fill(0.0);
+            self.vy.fill(0.0);
             return;
         }
         let c = self.base_c * pull;
-        // Inflow at the rim equals the outflow at the core: rho·v·2πr = rho·c·2π.
-        let n_new = self.poisson(self.rho * TAU * c * dt);
-        for _ in 0..n_new {
-            let depth = self.random() * (c / self.r_max) * dt;
-            let ang = self.random() * TAU;
-            self.add(self.r_max - depth, ang);
+        let n_new = rng.poisson(self.rho * std::f64::consts::TAU * c * dt);
+        if n_new > 0 {
+            let r: Vec<f64> = (0..n_new).map(|_| self.r_max - rng.uniform(0.0, 1.0) * (c / self.r_max) * dt).collect();
+            let ang: Vec<f64> = (0..n_new).map(|_| rng.uniform(0.0, std::f64::consts::TAU)).collect();
+            self.add(rng, &r, &ang);
         }
+        let swirl = p.swirl;
         let mut keep = 0;
-        for i in 0..self.pos.len() {
-            let rel = [self.pos[i][0] - self.pivot[0], self.pos[i][1] - self.pivot[1]];
-            let r = (rel[0] * rel[0] + rel[1] * rel[1]).sqrt().max(1e-6);
-            let inward = [-rel[0] / r, -rel[1] / r];
-            let side = [-inward[1], inward[0]];
+        for i in 0..self.x.len() {
+            let (rx, ry) = (self.x[i] - self.pivot.0, self.y[i] - self.pivot.1);
+            let r = rx.hypot(ry).max(1e-6);
+            let (ix, iy) = (-rx / r, -ry / r);
+            let (sx, sy) = (-iy, ix);
             let speed = (c / r.max(1.0)).min(220.0);
-            let v = [(inward[0] + side[0] * p.swirl) * speed, (inward[1] + side[1] * p.swirl) * speed];
-            let np = [self.pos[i][0] + v[0] * dt, self.pos[i][1] + v[1] * dt];
-            let nr = ((np[0] - self.pivot[0]).powi(2) + (np[1] - self.pivot[1]).powi(2)).sqrt();
-            if nr > self.r_kill {
-                self.pos[keep] = np;
-                self.vel[keep] = v;
+            let (vx, vy) = ((ix + sx * swirl) * speed, (iy + sy * swirl) * speed);
+            let (nx, ny) = (self.x[i] + vx * dt, self.y[i] + vy * dt);
+            if (nx - self.pivot.0).hypot(ny - self.pivot.1) > self.r_kill {
+                self.x[keep] = nx;
+                self.y[keep] = ny;
+                self.vx[keep] = vx;
+                self.vy[keep] = vy;
                 self.seed[keep] = self.seed[i];
                 self.uid[keep] = self.uid[i];
                 self.tick[keep] = self.tick[i];
                 keep += 1;
             }
         }
-        self.pos.truncate(keep);
-        self.vel.truncate(keep);
-        self.seed.truncate(keep);
+        for v in [&mut self.x, &mut self.y, &mut self.vx, &mut self.vy, &mut self.seed, &mut self.tick] {
+            v.truncate(keep);
+        }
         self.uid.truncate(keep);
-        self.tick.truncate(keep);
     }
 
-    /// A glyph's character: its density band (by distance) plus a re-roll per tick.
-    fn glyph(&self, p: &Params, r: f32, i: usize) -> u8 {
+    /// A glyph's character: its density band (by distance) plus a re-roll per morph tick (§8.6).
+    fn glyph(&self, p: &Params, r: f64, i: usize) -> u8 {
         let step = self.tick[i].floor() as i64;
-        let idx = ((self.uid[i] as i64).wrapping_mul(7919).wrapping_add(step.wrapping_mul(104_729))).rem_euclid(self.jitter.len() as i64) as usize;
+        let idx = (self.uid[i].wrapping_mul(7919).wrapping_add(step.wrapping_mul(104_729))).rem_euclid(self.jitter.len() as i64) as usize;
         let jit = self.jitter[idx] - 0.5;
         let place = p.densify * self.closeness(r) + (1.0 - p.densify) * self.seed[i];
-        let rank = (place + p.spread * jit).clamp(0.0, 1.0) * (GLYPHS - 1) as f32;
-        RAMP[rank.round() as usize]
+        let rank = (place + p.spread * jit).clamp(0.0, 1.0) * (GLYPHS - 1) as f64;
+        self.ramp[rank.round_ties_even() as usize]
     }
 
-    /// Lays the glyphs (and streak trails) onto the grid; the strongest glyph wins each cell.
-    pub fn points(&self, p: &Params, lay: &Layout, grid: &mut [Option<(u8, f32)>]) {
-        let m = p.trail + 1.0;
-        let (w_units, h_units) = (self.cols as f32, self.rows as f32 * self.aspect);
-        let mut put = |x: f32, y: f32, w: f32, g: u8, grid: &mut [Option<(u8, f32)>]| {
+    /// Lays the glyphs and streak trails onto the grid (§8.7): the strongest wins each cell (on a
+    /// tie, the later one — heads first, then trails, as Python's stable sort leaves them).
+    fn points(&self, p: &Params, weight: &mut [f64], chars: &mut [u8]) {
+        let trail = p.trail.max(1);
+        let m = (trail + 1) as f64;
+        let (w_units, h_units) = (self.cols as f64, self.rows as f64 * ASPECT);
+        let mut put = |x: f64, y: f64, w: f64, g: u8| {
             if w <= 0.02 {
                 return;
             }
-            let (c, r) = (x.floor(), (y / self.aspect).floor());
-            if c < 0.0 || r < 0.0 || c >= lay.cols as f32 || r >= lay.rows as f32 {
+            let (c, r) = (x.floor(), (y / ASPECT).floor());
+            if c < 0.0 || r < 0.0 || c >= self.cols as f64 || r >= self.rows as f64 {
                 return;
             }
-            let cell = &mut grid[r as usize * lay.cols + c as usize];
-            if cell.is_none_or(|(_, cw)| w >= cw) {
-                *cell = Some((g, w));
+            let i = r as usize * self.cols + c as usize;
+            if w >= weight[i] {
+                weight[i] = w;
+                chars[i] = g;
             }
         };
-        for i in 0..self.pos.len() {
-            let [x, y] = self.pos[i];
-            if x <= -m || x >= w_units + m || y <= -m || y >= h_units + m {
+        let mut streaks: Vec<(f64, f64, f64, f64, f64, f64, u8)> = vec![];
+        for i in 0..self.x.len() {
+            let (x, y) = (self.x[i], self.y[i]);
+            if !(x > -m && x < w_units + m && y > -m && y < h_units + m) {
                 continue;
             }
-            let r = ((x - self.pivot[0]).powi(2) + (y - self.pivot[1]).powi(2)).sqrt();
-            let weight = smooth(self.r_kill, 0.85 * self.r_core, r); // melt into the core
-            let [vx, vy] = self.vel[i];
-            let speed = (vx * vx + vy * vy).sqrt();
+            let r = (x - self.pivot.0).hypot(y - self.pivot.1);
+            let weight = smoothstep(self.r_kill, 0.85 * self.r_core, r);
+            let speed = self.vx[i].hypot(self.vy[i]);
+            let mut head = self.glyph(p, r, i);
             if speed > p.streak {
-                // Fast glyphs turn into streaks and leave a trail, longer the faster they go.
-                let unit = [vx / speed, vy / speed];
-                let angle = unit[1].atan2(unit[0]);
-                let g = STREAK[((angle / (std::f32::consts::PI / 4.0)).round() as i32).rem_euclid(4) as usize];
-                let length = p.trail.min(speed / p.streak);
-                put(x, y, weight, g, grid);
-                for k in 1..(p.trail as i32) {
-                    let k = k as f32;
-                    let tw = weight * (1.0 - k / length).clamp(0.0, 1.0);
-                    put(x - unit[0] * k, y - unit[1] * k, tw, g, grid);
-                }
-            } else {
-                put(x, y, weight, self.glyph(p, r, i), grid);
+                let (ux, uy) = (self.vx[i] / speed, self.vy[i] / speed);
+                let angle = uy.atan2(ux);
+                let sg = STREAK[((angle / (std::f64::consts::PI / 4.0)).round_ties_even() as i64).rem_euclid(4) as usize];
+                head = sg;
+                streaks.push((x, y, ux, uy, weight, (trail as f64).min(speed / p.streak), sg));
+            }
+            put(x, y, weight, head);
+        }
+        for (x, y, ux, uy, weight, length, sg) in streaks {
+            for k in 1..trail {
+                let k = k as f64;
+                put(x - ux * k, y - uy * k, weight * (1.0 - k / length).clamp(0.0, 1.0), sg);
             }
         }
     }
@@ -690,50 +1009,183 @@ impl CanvasFlow {
 mod tests {
     use super::*;
 
-    #[test]
-    fn standin_has_a_core_and_white_paper() {
-        let e = Element::standin();
-        assert!(e.core_px > 20.0, "{}", e.core_px);
-        assert_eq!(e.dark[0], 0.0);
-        let (px, py) = e.pivot;
-        assert!(e.sample(px, py) > 0.95);
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!("../tests/aths/aths.json")).unwrap()
+    }
+
+    fn png(bytes: &[u8]) -> image::RgbaImage {
+        image::load_from_memory(bytes).unwrap().to_rgba8()
+    }
+
+    fn design(cols: usize, rows: usize, p: Params) -> Aths {
+        let m = Masks::load(6);
+        Aths::new(Source::standin(), p, cols, rows, &m.cov)
     }
 
     #[test]
-    fn tones_match_darkness() {
-        let a = Ascii::new(Element::standin());
-        let lay = layout(1280.0, 720.0, &a.element, &a.params);
-        assert_eq!(lay.cols, 213);
-        assert_eq!(lay.rows, 60);
-        let d = Drive { t: 1.0, progress: 0.3, pull: 1.0, ..Default::default() };
-        // Far corner: paper.
-        let corner = a.cell(&lay, &d, 0, 0, None);
-        assert!(corner.bg > 0.99);
-        // At the pivot: solid black background.
-        let (pc, pr) = (lay.pivot.0 as usize, (lay.pivot.1 / a.params.cell_aspect) as usize);
-        let core = a.cell(&lay, &d, pc, pr, None);
-        assert!(core.bg < 0.05, "{core:?}");
+    fn geometry_matches_python() {
+        let f = fixture();
+        for (key, cols, rows) in [("16x9", 213, 60), ("9x16", 120, 106)] {
+            let e = &f[key];
+            let a = design(cols, rows, Params::default());
+            assert_eq!(e["rows"].as_u64().unwrap() as usize, rows);
+            let pv = a.pivot;
+            assert!((pv.0 - e["pivot"][0].as_f64().unwrap()).abs() < 1e-3 && (pv.1 - e["pivot"][1].as_f64().unwrap()).abs() < 1e-3, "{pv:?}");
+            assert_eq!([a.map_w, a.map_h], [e["map"][0].as_u64().unwrap() as usize, e["map"][1].as_u64().unwrap() as usize]);
+            let fp = a.flow.pivot();
+            assert!((fp.0 - e["flowPivot"][0].as_f64().unwrap()).abs() < 1e-3 && (fp.1 - e["flowPivot"][1].as_f64().unwrap()).abs() < 1e-3);
+            assert!((a.flow.r_core() - e["rCore"].as_f64().unwrap()).abs() < 1e-3);
+            assert!((a.flow.r_max() - e["rMax"].as_f64().unwrap()).abs() < 1e-3);
+            assert!((a.flow.base_c() - e["baseC"].as_f64().unwrap()).abs() < 1e-2);
+            assert_eq!(a.flow.len(), e["initial"].as_u64().unwrap() as usize);
+            // LUT coverage and ramp from the same masks
+            let lc: Vec<f64> = e["lutCov"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().iter().map(|v| v.as_f64().unwrap())).collect();
+            for (k, (&mine, theirs)) in a.lut_cov.iter().zip(&lc).enumerate() {
+                assert!((mine - theirs).abs() < 1e-6, "lut cov {k}: {mine} vs {theirs}");
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_style_matches_python() {
+        for (cols, rows, file) in [(213, 60, &include_bytes!("../tests/aths/pixel-16x9.png")[..]), (120, 106, &include_bytes!("../tests/aths/pixel-9x16.png")[..])] {
+            let want = image::load_from_memory(file).unwrap().to_luma8();
+            let mut a = design(cols, rows, Params { pixel: true, canvas: false, ..Params::default() });
+            a.frame(0.0, None);
+            let mut worst = 0;
+            for (i, px) in want.pixels().enumerate() {
+                worst = worst.max((px[0] as i32 - a.bg[i] as i32).abs());
+            }
+            assert!(worst <= 1, "pixel style differs by {worst}");
+        }
+    }
+
+    #[test]
+    fn ascii_tones_match_python() {
+        for (cols, rows, file) in [(213, 60, &include_bytes!("../tests/aths/ascii-16x9.png")[..]), (120, 106, &include_bytes!("../tests/aths/ascii-9x16.png")[..])] {
+            let want = png(file);
+            let mut a = design(cols, rows, Params { canvas: false, ..Params::default() });
+            a.flicker.fill(0);
+            a.phase.fill(0.0);
+            a.frame(0.0, None);
+            let (mut worst, mut glyphs) = (0, 0);
+            for (i, px) in want.pixels().enumerate() {
+                worst = worst.max((px[1] as i32 - a.fg[i] as i32).abs()).max((px[2] as i32 - a.bg[i] as i32).abs());
+                let mine = if a.chars[i] == SPACE { 0 } else { a.chars[i] + 33 };
+                glyphs += (mine != px[0]) as usize;
+            }
+            assert!(worst <= 1, "tones differ by {worst}");
+            // numpy's argsort isn't stable, so equal-coverage glyphs may swap: allow a few
+            assert!(glyphs * 50 < cols * rows, "{glyphs} cells pick another glyph");
+        }
+    }
+
+    #[test]
+    fn audio_matches_python() {
+        let f = fixture();
+        let au = &f["audio"];
+        let sr = au["rate"].as_u64().unwrap() as u32;
+        let mut a = design(213, 60, Params { canvas: false, ..Params::default() });
+        let signal = |n0: i64, n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| {
+                    let t = (n0 + i as i64) as f64 / sr as f64;
+                    let ph = t.rem_euclid(0.5);
+                    let kick = (std::f64::consts::TAU * (50.0 + 60.0 * (-ph * 30.0).exp()) * ph).sin() * (-ph * 9.0).exp();
+                    let bass = 0.25 * (std::f64::consts::TAU * 82.4 * t).sin();
+                    let hats = 0.08 * (std::f64::consts::TAU * 9000.0 * t).sin() * if (std::f64::consts::TAU * 8.0 * t).sin() > 0.6 { 1.0 } else { 0.0 };
+                    (0.6 * kick + bass + hats) as f32
+                })
+                .collect()
+        };
+        a.frame(0.0, None);
+        a.t = 0.0;
+        for fr in au["frames"].as_array().unwrap() {
+            let t = fr["t"].as_f64().unwrap();
+            let end = (t * sr as f64).round() as i64;
+            let s = if end >= 2048 {
+                signal(end - 2048, 2048)
+            } else {
+                let mut v = vec![0.0; (2048 - end) as usize];
+                v.extend(signal(0, end as usize));
+                v
+            };
+            let spec = a.analysis.spectrum(&s, sr as f64);
+            for (k, v) in fr["spec"].as_array().unwrap().iter().enumerate() {
+                assert!((spec[k] - v.as_f64().unwrap()).abs() < 1e-6, "band {k} at {t}");
+            }
+            assert!((Analysis::level(&s) - fr["level"].as_f64().unwrap()).abs() < 1e-6);
+            let h = a.listen(t, 1.0 / 60.0, Some(Audio { samples: &s, rate: sr }));
+            for (mine, key) in [(h.bass, "bass"), (h.level, "lvl"), (h.highs, "highs"), (h.beat, "beat")] {
+                assert!((mine - fr[key].as_f64().unwrap()).abs() < 1e-6, "{key} at {t}: {mine}");
+            }
+        }
     }
 
     #[test]
     fn the_canvas_drains_inward_and_stays_full() {
-        let a = Ascii::new(Element::standin());
-        let lay = layout(1280.0, 720.0, &a.element, &a.params);
-        let mut f = CanvasFlow::new(7);
-        f.setup(&a.params, &lay);
-        let start = f.len();
-        assert!(start > 3000, "{start}");
+        let mut a = design(213, 60, Params::default());
+        let start = a.flow.len();
         for _ in 0..600 {
-            f.update(&a.params, 1.0 / 60.0, 1.0, 1.0);
+            a.frame(1.0 / 60.0, None);
         }
-        // Inflow matches outflow: about as many glyphs ten seconds later.
-        let later = f.len();
-        assert!((later as f32 - start as f32).abs() < start as f32 * 0.15, "{start} → {later}");
-        let mut grid = vec![None; lay.cols * lay.rows];
-        f.points(&a.params, &lay, &mut grid);
-        let filled = grid.iter().filter(|c| c.is_some()).count();
-        assert!(filled > lay.cols * lay.rows / 6, "{filled}");
-        // Some glyphs near the core are streaks.
-        assert!(grid.iter().flatten().any(|(g, _)| STREAK.contains(g)));
+        let n = a.flow.len();
+        assert!((n as f64 - start as f64).abs() < start as f64 * 0.05, "{start} → {n}");
+        let streaks = a.chars.iter().filter(|c| STREAK.contains(c)).count();
+        assert!(streaks > 20, "streaks near the core: {streaks}");
+    }
+
+    /// The frame as pixels (§4.4), for comparing with the Python original's reference frames.
+    fn raster(a: &Aths, m: &Masks) -> image::GrayImage {
+        let (fw, fh) = a.frame_size(m.cw);
+        let (fw, fh) = (fw as u32, fh as u32);
+        let mut img = image::GrayImage::from_pixel(fw, fh, image::Luma([255]));
+        let (gx, gy) = ((fw as usize - a.cols * m.cw) / 2, (fh as usize - a.rows * m.ch) / 2);
+        for r in 0..a.rows {
+            for c in 0..a.cols {
+                let i = r * a.cols + c;
+                let (bg, fg) = (a.bg[i] as f64, a.fg[i] as f64);
+                for y in 0..m.ch {
+                    for x in 0..m.cw {
+                        let al = if a.chars[i] == SPACE { 0.0 } else { m.alpha(a.chars[i] as usize, x, y) as f64 / 255.0 };
+                        let v = (bg + (fg - bg) * al).round_ties_even();
+                        img.put_pixel((gx + c * m.cw + x) as u32, (gy + r * m.ch + y) as u32, image::Luma([v as u8]));
+                    }
+                }
+            }
+        }
+        img
+    }
+
+    /// `ATHS_IMAGE=path ATHS_OUT=dir cargo test --release render_reference -- --ignored`
+    #[test]
+    #[ignore]
+    fn render_reference() {
+        let (Ok(path), Ok(out)) = (std::env::var("ATHS_IMAGE"), std::env::var("ATHS_OUT")) else { return };
+        let src = || Source::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        for (cw, cols, rows, tag) in [(6, 213, 60, "16x9"), (6, 120, 106, "9x16")] {
+            let m = Masks::load(cw);
+            let mut a = Aths::new(src(), Params { canvas: false, ..Params::default() }, cols, rows, &m.cov);
+            a.frame(0.0, None);
+            raster(&a, &m).save(format!("{out}/rs-{tag}-01_element_only.png")).unwrap();
+            let mut a = Aths::new(src(), Params::default(), cols, rows, &m.cov);
+            a.frame(0.0, None);
+            raster(&a, &m).save(format!("{out}/rs-{tag}-03_full_t0.png")).unwrap();
+            for _ in 0..360 {
+                a.frame(1.0 / 60.0, None);
+            }
+            raster(&a, &m).save(format!("{out}/rs-{tag}-04_full_t6_silent.png")).unwrap();
+        }
+    }
+
+    #[test]
+    fn poisson_has_the_right_mean_and_spread() {
+        let mut r = Rng::new(1);
+        for lambda in [3.0, 11.6, 58.0] {
+            let xs: Vec<f64> = (0..20000).map(|_| r.poisson(lambda) as f64).collect();
+            let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            let var = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / xs.len() as f64;
+            assert!((mean - lambda).abs() < lambda * 0.03 && (var - lambda).abs() < lambda * 0.08, "{lambda}: {mean} {var}");
+        }
     }
 }

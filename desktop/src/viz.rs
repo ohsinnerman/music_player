@@ -53,6 +53,20 @@ impl Tap {
         }
         self.write(mono, rate, 2);
     }
+    /// The latest `out.len()` samples (oldest first) and their rate, while sound is arriving;
+    /// `None` when nothing has played for a moment.
+    pub fn latest(&self, out: &mut [f32]) -> Option<u32> {
+        let g = self.0.lock();
+        if !g.last.is_some_and(|t| t.elapsed().as_millis() < 400) {
+            return None;
+        }
+        let n = out.len().min(RING);
+        for (i, o) in out.iter_mut().take(n).enumerate() {
+            *o = g.ring[(g.w + RING - n + i) & (RING - 1)];
+        }
+        Some(g.rate)
+    }
+
     fn write(&self, mono: &[f32], rate: u32, source: u8) {
         if let Some(mut g) = self.0.try_lock() {
             for &v in mono {

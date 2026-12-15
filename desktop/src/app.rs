@@ -1473,13 +1473,13 @@ impl AuraApp {
             }
             if viz_slots.iter().any(|s| s.0 == 3) {
                 self.ensure_ascii();
+                let dt = self.x.ascii_last.map_or(1.0 / 60.0, |l| (t - l).max(0.0)) as f64;
+                self.x.ascii_last = Some(t);
+                self.x.ascii_wave.resize(crate::ascii::WINDOW, 0.0);
+                let rate = self.tap.latest(&mut self.x.ascii_wave);
                 if let Some(a) = self.x.ascii.as_mut() {
-                    a.prepare(ctx);
-                    self.x.ascii_drive = a.step(t, &self.frame);
-                    let rr = viz_slots.iter().find(|s| s.0 == 3).map(|s| s.1).unwrap_or(r);
-                    let dt = a.dt;
-                    let (lay, grid) = a.flow_grid(rr, &self.x.ascii_drive, dt);
-                    self.x.ascii_flow = Some((lay, grid));
+                    a.prepare(ctx, r);
+                    a.frame(dt, rate.map(|rate| crate::ascii::Audio { samples: &self.x.ascii_wave, rate }));
                 }
             }
         }
@@ -1505,8 +1505,8 @@ impl AuraApp {
                         1 => self.x.scenes.draw_drift(&mut p, *rr),
                         2 => self.x.scenes.draw_halo(&mut p, *rr, t, &self.frame, &colors),
                         _ => {
-                            if let (Some(a), Some((lay, grid))) = (&self.x.ascii, &self.x.ascii_flow) {
-                                a.draw(&mut p, *rr, &self.x.ascii_drive, lay, grid);
+                            if let Some(a) = &self.x.ascii {
+                                a.draw(&mut p, *rr);
                             }
                         }
                     }
@@ -1683,7 +1683,7 @@ impl AuraApp {
         if element_reset {
             self.settings.viz_element = None;
             self.settings.save();
-            self.x.ascii = None;
+            self.drop_ascii(ctx);
         }
         if let Some(v) = viz_to {
             self.settings.viz_style = v;
@@ -2051,18 +2051,33 @@ impl AuraApp {
             .viz_element
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| crate::ascii::Element::from_bytes(&b).ok())
-            .unwrap_or_else(crate::ascii::Element::standin);
-        self.x.ascii = Some(crate::ascii::Ascii::new(el));
+            .and_then(|b| crate::ascii::Source::from_bytes(&b).ok())
+            .unwrap_or_else(crate::ascii::Source::standin);
+        self.x.ascii = Some(Self::new_aths(el));
+    }
+
+    fn new_aths(el: crate::ascii::Source) -> crate::ascii::Aths {
+        let (cols, rows) = crate::ascii::GRID;
+        let m = crate::ascii::Masks::load(6);
+        crate::ascii::Aths::new(el, crate::ascii::Params::default(), cols, rows, &m.cov)
+    }
+
+    /// Drops the Element scene (its glyph atlas too); it's rebuilt when next shown.
+    fn drop_ascii(&mut self, ctx: &mut Context) {
+        if let Some(mut a) = self.x.ascii.take() {
+            a.release(ctx);
+        }
+        self.x.ascii_last = None;
     }
 
     fn set_element(&mut self, ctx: &mut Context, path: &Path) {
-        match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| crate::ascii::Element::from_bytes(&b)) {
+        match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| crate::ascii::Source::from_bytes(&b)) {
             Ok(el) => {
                 self.settings.viz_element = Some(path.display().to_string());
                 self.settings.viz_style = 3;
                 self.settings.save();
-                self.x.ascii = Some(crate::ascii::Ascii::new(el));
+                self.drop_ascii(ctx);
+                self.x.ascii = Some(Self::new_aths(el));
                 self.tab = Tab::Visualizer;
                 self.now_open = self.queue.current().is_some();
                 ctx.toast(Some(Icon::Photo), "The Element visualizer now draws that image");

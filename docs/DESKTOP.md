@@ -46,11 +46,14 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
   - **Lyrics:** synced lines that follow the song; click a line to jump there.
   - **Queue:** what's next; click to jump, right-click to remove.
   - **Visualizer:** four scenes to swipe between (drag sideways, the arrows or dots, or ← / →):
-    **Currents** (the phone's braille-dot scene), **Drift**, **Halo** and **Element** — a picture
-    drawn as tone-matched ASCII on white paper that pulses with the bass and ripples on beats, while
-    the white canvas streams into its dark core as `| / \ -` streaks (the ATHS design). **Choose
-    image** (or drop a PNG/JPG on the window) picks the picture: a dark shape on a light
-    background works best; **Stand-in** goes back to the built-in one. Switch on **PC output** to visualise anything the PC plays (Spotify, YouTube, Apple Music…) through
+    **Currents** (the phone's braille-dot scene), **Drift**, **Halo** and **Element** — the ATHS
+    design ported exactly from its Python original (`docs/aths/`): a 16:9 frame of 213 × 60
+    character cells, letterboxed in black, where a picture is drawn as tone-matched ASCII on white
+    paper that breathes with the bass, sends shockwaves out on beats and bleeds with loudness, while
+    the whole white canvas drains into its core as glyphs that thicken and turn into `- \ | /`
+    streaks. It listens to the exact samples being played (or PC output). **Choose image** (or drop
+    a PNG/JPG on the window) picks the picture — a dark shape on a light background, like the
+    design's `element.png`; **Stand-in** goes back to the built-in one. Switch on **PC output** to visualise anything the PC plays (Spotify, YouTube, Apple Music…) through
     WASAPI loopback — no recognition, nothing recorded.
 - **Sound & equalizer:** 10-band EQ (drag the points, double-click to reset a band) with presets
   and the live response curve; **headphone correction** from AutoEq (search your headphones); a
@@ -134,7 +137,7 @@ checked headlessly: `cargo run --features shot -- <folder>` renders screenshots 
 | `audio.rs` | decoder thread + WASAPI output (cpal), streaming over HTTP with seeking |
 | `viz.rs` | spectrum analyser, loopback capture and the dot-scene renderer |
 | `viz2.rs` | the Drift and Halo scenes, the scene list |
-| `ascii.rs` / `assets/ascii/` | Element: ASCII tone matching, beat ripples, the canvas flow (port of `flow.py`); glyph atlas + LUT from `gen.py` |
+| `ascii.rs` / `assets/ascii/` | Element (ATHS, `docs/aths/PORTING.md`): sound analysis, image prep, tone matching, ripples, the canvas flow; glyph masks from `gen.py`; tests against the Python original's numbers (`tests/aths/`) |
 | `library.rs` | likes, playlists, history, folder scanning (lofty tags) |
 | `art.rs` / `palette.rs` | cover cache (memory + disk) and colours from covers |
 | `media_keys.rs` | Windows System Media Transport Controls |

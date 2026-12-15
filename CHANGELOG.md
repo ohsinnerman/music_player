@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.4-beta — 2026-12-15
+
+- **Element is now the ATHS design, exactly** (ported from its Python original and `PORTING.md`,
+  both now in `docs/aths/`), on Windows and on the phone:
+  - the same frame and grid (Windows: 16:9, 213 × 60 cells; phone: full screen like Currents, a 9:16
+    frame of 120 × 106 cells), letterboxed in black;
+  - the same sound analysis on the samples actually being played (RMS level, 32 peak bands from a
+    2048-sample Hann window), envelopes, beats and shockwaves;
+  - the same image handling (paper level, core pivot, area-averaged map, bilinear sampling) and tone
+    matching from glyph coverage measured on the masks the app draws with (6 × 12, 9 × 18 or
+    12 × 24 px cells, whichever fits the screen);
+  - the canvas as particles exactly like `flow.py` (≈ 9k glyphs draining at speed ∝ 1/r, Poisson
+    refill at the rim, density ramp and morphing, streaks and trails, dissolving into the core).
+  - Checked against the original: the element's per-cell greys match within one grey level, the
+    sound analysis to 1e-15.
+- Phone: the scene readouts sit on dark pills over the white paper.
+
 ## 1.3.3-beta — 2026-12-15
 
 - **New visualizer: Element** (the ATHS design), on the phone and on Windows. A picture drawn as

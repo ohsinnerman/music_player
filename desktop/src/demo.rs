@@ -207,8 +207,11 @@ pub fn shots(dir: &str) {
         h.step(&mut app, 1.0 / 60.0, &[]);
     }
     save(&h, w, hh, &format!("{dir}/6-visualizer.png"));
+    // Any picture for the Element scene (the stand-in otherwise).
+    app.settings.viz_element = std::env::var("AURA_SHOT_ELEMENT").ok();
     for (style, name) in [(1usize, "6b-drift"), (2, "6c-halo"), (3, "6e-element")] {
         app.settings.viz_style = style;
+
         let t0 = std::time::Instant::now();
         for _ in 0..60 {
             signal(&app.tap, t);
