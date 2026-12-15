@@ -53,6 +53,9 @@ pub struct Extra {
     pub eq_busy: bool,
     // Visualizer scenes (swipe between them).
     pub scenes: crate::viz2::Scenes,
+    pub ascii: Option<crate::ascii::Ascii>,
+    pub ascii_drive: crate::ascii::Drive,
+    pub ascii_flow: Option<(crate::ascii::Layout, Vec<Option<(u8, f32)>>)>,
     pub viz_drag: f32,
     // Casting.
     pub cast_open: bool,

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.3-beta — 2026-12-15
+
+- **New visualizer: Element** (the ATHS design), on the phone and on Windows. A picture drawn as
+  tone-matched ASCII on white paper — every cell gets the glyph whose ink matches the picture's
+  darkness, deepening to solid black in its core. Bass pulses it, beats send ripples through it,
+  highs make the glyphs flicker faster, loudness bleeds the edges. The white canvas around it is a
+  field of glyphs streaming into the core, stretching into `| / \ -` streaks as they speed up.
+  **Choose image** to use your own picture (a dark shape on a light background works best);
+  **Stand-in** goes back to the built-in one.
+  - **Phone:** swipe sideways over the visualizer (or tap the dots under it) to switch between
+    Currents and Element.
+  - **Windows:** the fourth scene after Currents, Drift and Halo; you can also drop an image on the
+    window.
+- The Windows build no longer runs on every push: run **Actions → Windows app** when you want an
+  `.exe`, or build it locally (`cd desktop && cargo run --release`, see docs/DESKTOP.md).
+
 ## 1.3.2-beta — 2026-12-14
 
 - **Windows: three visualizers to swipe between** in Now playing → Visualizer: **Currents** (the

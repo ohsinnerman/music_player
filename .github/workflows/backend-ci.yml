@@ -3,7 +3,8 @@ name: Backend CI
 on:
   push:
     branches: [main]
-    paths: ['backend/**', '.github/workflows/backend-ci.yml']
+    # Version bumps alone (backend/package.json) don't need a run.
+    paths: ['backend/**', '!backend/package.json', '.github/workflows/backend-ci.yml']
   pull_request:
     paths: ['backend/**']
 

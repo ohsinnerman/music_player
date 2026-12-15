@@ -121,6 +121,16 @@ and the spectrum (bass left → treble right) lifts the lines it passes under. C
 cover (`viz/colors.ts`: field in the cover's most vivid hue, ember → gold line and trail, ice blue on
 warm covers, steel blue on grey ones). Header and controls sit on dark gradients over it. A mono
 readout says where the sound comes from (`aura output` / `phone output`) with the **phone** switch.
+Swipe sideways (or tap the dots under it) for **Element** (`viz/ascii/`): the ATHS design — a
+picture as tone-matched ASCII on a white "screen" between the header and the controls. Each cell
+gets the glyph whose ink coverage matches the picture's darkness there (DejaVu Sans Mono coverage
+table → `ascii-lut.png`, glyphs from `ascii-atlas.png`); past the densest glyph the cell itself
+darkens, so the core is solid black. Bass pulses the picture toward its core, beats send ripples,
+highs speed the glyph flicker, loudness bleeds the edges. The white canvas is a particle field
+(`core.ts`, a port of `flow.py`) draining into the core at speed ~ 1/r, turning into `| / \ -`
+streaks as it speeds up and denser glyphs as it gets closer. Particles run on the JS thread; one SkSL
+shader draws the cells. **choose image** picks the picture (copied into the app's files);
+**stand-in** is an original soft black shape. Same maths as the Windows app (`desktop/src/ascii.rs`).
 
 **Scrubber** — no thumb; the bar thickens 5→10 dp while dragged, labels follow the finger, seeking
 happens on release.

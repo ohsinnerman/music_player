@@ -1471,6 +1471,17 @@ impl AuraApp {
             if let Some((_, rr)) = viz_slots.iter().find(|s| s.0 == 1) {
                 self.x.scenes.prepare_drift(ctx, *rr, t, &self.frame, &colors);
             }
+            if viz_slots.iter().any(|s| s.0 == 3) {
+                self.ensure_ascii();
+                if let Some(a) = self.x.ascii.as_mut() {
+                    a.prepare(ctx);
+                    self.x.ascii_drive = a.step(t, &self.frame);
+                    let rr = viz_slots.iter().find(|s| s.0 == 3).map(|s| s.1).unwrap_or(r);
+                    let dt = a.dt;
+                    let (lay, grid) = a.flow_grid(rr, &self.x.ascii_drive, dt);
+                    self.x.ascii_flow = Some((lay, grid));
+                }
+            }
         }
         {
             // Clipped to the view so the cover wash never spills over the player bar.
@@ -1492,7 +1503,12 @@ impl AuraApp {
                             viz::draw(&mut p, *rr, t, &self.frame, &colors, ball, pitch);
                         }
                         1 => self.x.scenes.draw_drift(&mut p, *rr),
-                        _ => self.x.scenes.draw_halo(&mut p, *rr, t, &self.frame, &colors),
+                        2 => self.x.scenes.draw_halo(&mut p, *rr, t, &self.frame, &colors),
+                        _ => {
+                            if let (Some(a), Some((lay, grid))) = (&self.x.ascii, &self.x.ascii_flow) {
+                                a.draw(&mut p, *rr, &self.x.ascii_drive, lay, grid);
+                            }
+                        }
                     }
                 }
             } else {
@@ -1528,7 +1544,12 @@ impl AuraApp {
         let area = ui.max_rect;
         // Top row: close + tabs.
         let cl = rect(area.min.x, area.min.y, 36.0, 36.0);
-        let fg = Color::WHITE;
+        // The Element scene is white paper: dark chrome on it.
+        let light_page = tab == Tab::Visualizer && self.settings.viz_style == 3;
+        if light_page {
+            ui.surface = rust_glass::Surface::Content { dark: false };
+        }
+        let fg = if light_page { Color::gray(0.08) } else { Color::WHITE };
         if glyph_btn(&mut ui, "now-close", cl, Glyph::Icon(Icon::ChevronDown), 20.0, fg).clicked {
             close = true;
         }
@@ -1553,6 +1574,8 @@ impl AuraApp {
         }
         let body = rect(area.min.x, area.min.y + 56.0, area.width(), area.height() - 56.0);
         let mut viz_to: Option<usize> = None;
+        let (mut element_pick, mut element_reset) = (false, false);
+        let element_custom = self.settings.viz_element.is_some();
         let mut viz_drag = self.x.viz_drag;
         if tab == Tab::Visualizer {
             let n = viz2::STYLES.len();
@@ -1581,15 +1604,29 @@ impl AuraApp {
             if style + 1 < n && glyph_btn(&mut ui, "viz-next", Rect::from_center_size(vec2(area.max.x - 22.0, mid), vec2(44.0, 44.0)), Glyph::Icon(Icon::ChevronRight), 22.0, Color::white(0.8)).clicked {
                 viz_to = Some(style + 1);
             }
-            // Name and dots, bottom centre.
+            // Name and dots, bottom centre (dark on the white Element page).
+            let ink = if style == 3 { Color::black(0.75) } else { Color::white(0.85) };
             let name = ui.layout_text(viz2::STYLES[style], &crate::ui::style(13.0, Weight::Semibold));
             let cy = body.max.y - 26.0;
-            ui.painter().text(vec2(body.center().x - name.size.x / 2.0, cy - 26.0), &name, Color::white(0.85));
+            ui.painter().text(vec2(body.center().x - name.size.x / 2.0, cy - 26.0), &name, ink);
+            if style == 3 {
+                ui.in_rect("viz-element", rect(area.max.x - 330.0, body.max.y - 50.0, 330.0, 40.0), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.add(Button::new("Choose image").icon(Icon::Photo).small()).clicked() {
+                            element_pick = true;
+                        }
+                        if element_custom && ui.add(Button::new("Stand-in").small()).clicked() {
+                            element_reset = true;
+                        }
+                    });
+                });
+            }
             for i in 0..n {
                 let on = i == style;
                 let dr = Rect::from_center_size(vec2(body.center().x + (i as f32 - (n - 1) as f32 / 2.0) * 18.0, cy), vec2(if on { 18.0 } else { 7.0 }, 7.0));
                 let hit = ui.interact(id.with(("viz-dot", i)), dr.expand(6.0), Sense::Click);
-                ui.painter().fill(dr, Corner::Capsule, Color::white(if on { 0.9 } else if hit.hovered { 0.6 } else { 0.35 }));
+                let a = if on { 0.9 } else if hit.hovered { 0.6 } else { 0.35 };
+                ui.painter().fill(dr, Corner::Capsule, if style == 3 { Color::black(a * 0.8) } else { Color::white(a) });
                 if hit.clicked {
                     viz_to = Some(i);
                 }
@@ -1604,7 +1641,8 @@ impl AuraApp {
             let c = rect(card.min.x + 12.0, card.min.y + 12.0, 60.0, 60.0);
             cover(&mut ui, &mut k, cur.art_key(1).as_deref(), c, Corner::Radius(10.0));
             text(&mut ui, &mut k, vec2(c.max.x + 14.0, c.min.y + 8.0), &cur.title, &style(16.0, Weight::Semibold), fg, card.width() - 100.0);
-            text(&mut ui, &mut k, vec2(c.max.x + 14.0, c.min.y + 32.0), &cur.artist_names(), &style(13.0, Weight::Regular), Color::white(0.7), card.width() - 100.0);
+            let sub = if light_page { Color::black(0.6) } else { Color::white(0.7) };
+            text(&mut ui, &mut k, vec2(c.max.x + 14.0, c.min.y + 32.0), &cur.artist_names(), &style(13.0, Weight::Regular), sub, card.width() - 100.0);
         } else {
             let colw = (body.width() * 0.40).clamp(280.0, 520.0);
             let size = colw.min(body.height() - 120.0).max(160.0);
@@ -1639,6 +1677,14 @@ impl AuraApp {
         }
         self.viz_pc = viz_pc;
         self.x.viz_drag = viz_drag;
+        if element_pick {
+            self.pick_element(ctx);
+        }
+        if element_reset {
+            self.settings.viz_element = None;
+            self.settings.save();
+            self.x.ascii = None;
+        }
         if let Some(v) = viz_to {
             self.settings.viz_style = v;
             self.settings.save();
@@ -1994,6 +2040,47 @@ fn queue_view(ui: &mut Ui, k: &mut Kit, area: Rect, q: &Queue) {
     });
 }
 
+impl AuraApp {
+    /// The Element visualizer, built on first use (the user's image, or the stand-in shape).
+    fn ensure_ascii(&mut self) {
+        if self.x.ascii.is_some() {
+            return;
+        }
+        let el = self
+            .settings
+            .viz_element
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| crate::ascii::Element::from_bytes(&b).ok())
+            .unwrap_or_else(crate::ascii::Element::standin);
+        self.x.ascii = Some(crate::ascii::Ascii::new(el));
+    }
+
+    fn set_element(&mut self, ctx: &mut Context, path: &Path) {
+        match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| crate::ascii::Element::from_bytes(&b)) {
+            Ok(el) => {
+                self.settings.viz_element = Some(path.display().to_string());
+                self.settings.viz_style = 3;
+                self.settings.save();
+                self.x.ascii = Some(crate::ascii::Ascii::new(el));
+                self.tab = Tab::Visualizer;
+                self.now_open = self.queue.current().is_some();
+                ctx.toast(Some(Icon::Photo), "The Element visualizer now draws that image");
+            }
+            Err(e) => ctx.toast(Some(Icon::Warning), e),
+        }
+    }
+
+    fn pick_element(&mut self, ctx: &mut Context) {
+        #[cfg(windows)]
+        if let Some(p) = rfd::FileDialog::new().set_title("Image for the Element visualizer").add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
+            self.set_element(ctx, &p);
+        }
+        #[cfg(not(windows))]
+        ctx.toast(Some(Icon::Photo), "Drop an image onto the window");
+    }
+}
+
 impl App for AuraApp {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
@@ -2036,6 +2123,11 @@ impl App for AuraApp {
     }
 
     fn file_dropped(&mut self, ctx: &mut Context, path: &Path) {
+        let is_image = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp", "bmp", "gif"].contains(&e.to_ascii_lowercase().as_str()));
+        if is_image {
+            self.set_element(ctx, path);
+            return;
+        }
         if path.is_dir() {
             self.add_folder(ctx, path);
         } else if let Some(t) = library::read_file(path) {

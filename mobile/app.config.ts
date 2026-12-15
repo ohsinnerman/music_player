@@ -74,6 +74,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     'expo-font',
     'expo-image',
     'expo-secure-store',
+    ['expo-image-picker', { photosPermission: 'Aura uses a picture you choose for the Element visualizer.', cameraPermission: false, microphonePermission: false }],
     [
       'expo-audio',
       {

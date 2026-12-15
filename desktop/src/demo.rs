@@ -207,7 +207,7 @@ pub fn shots(dir: &str) {
         h.step(&mut app, 1.0 / 60.0, &[]);
     }
     save(&h, w, hh, &format!("{dir}/6-visualizer.png"));
-    for (style, name) in [(1usize, "6b-drift"), (2, "6c-halo")] {
+    for (style, name) in [(1usize, "6b-drift"), (2, "6c-halo"), (3, "6e-element")] {
         app.settings.viz_style = style;
         let t0 = std::time::Instant::now();
         for _ in 0..60 {

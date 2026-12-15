@@ -46,8 +46,8 @@ import { LivingBackground } from './LivingBackground';
 import { LyricsView } from './LyricsView';
 import { QueueView } from './QueueView';
 import { Scrubber } from './Scrubber';
-import { Visualizer, type VizSource } from './viz/Visualizer';
-import { VizOverlay } from './viz/VizOverlay';
+import { VIZ_SCENES, Visualizer, type VizSource } from './viz/Visualizer';
+import { VizOverlay, VizScenesBar } from './viz/VizOverlay';
 
 const HIDDEN_ON = ['/onboarding', '/auth'];
 
@@ -233,6 +233,35 @@ export function PlayerSheet() {
   });
   const miniGesture = useCompetingGestures(miniPan, miniTap);
 
+  // Sideways over the visualizer: the next / previous scene.
+  const vizScene = useSettings((s) => s.vizStyle) % VIZ_SCENES.length;
+  const stepScene = useCallback((dir: number) => {
+    const s = useSettings.getState();
+    s.setVizStyle((((s.vizStyle + dir) % VIZ_SCENES.length) + VIZ_SCENES.length) % VIZ_SCENES.length);
+    haptic.tap();
+  }, []);
+  // (Down still closes the player, as everywhere else on it.)
+  const vizSwipe = usePanGesture({
+    activeOffsetX: [-18, 18],
+    activeOffsetY: [-10, 10],
+    onActivate: (e) => {
+      'worklet';
+      axis.value = Math.abs(e.translationX) > Math.abs(e.translationY) ? 2 : 1;
+      start.value = p.value;
+    },
+    onUpdate: (e) => {
+      'worklet';
+      if (axis.value === 1) p.value = clamp01(start.value - Math.max(0, e.translationY) / (H * 0.75));
+    },
+    onDeactivate: (e) => {
+      'worklet';
+      if (axis.value === 1) settle(e.velocityY, true);
+      else if (e.translationX < -50 || e.velocityX < -700) scheduleOnRN(stepScene, 1);
+      else if (e.translationX > 50 || e.velocityX > 700) scheduleOnRN(stepScene, -1);
+      axis.value = 0;
+    },
+  });
+
   const fullPan = usePanGesture({
     activeOffsetY: [-10, 10],
     failOffsetX: [-24, 24],
@@ -334,6 +363,8 @@ export function PlayerSheet() {
   const showViz = isOpen && panel === 'visualizer';
   // The ball sits in the open middle of the screen, between the header and the controls.
   const vizBall: [number, number] = [0.62, (panelTop + panelHeight * 0.46) / H];
+  // Element is white paper: it sits as a "screen" in the panel, clear of the header and the controls.
+  const vizCard = { x: GUTTER, y: panelTop + 34, w: W - GUTTER * 2, h: Math.max(120, panelHeight - 34 - 44) };
   const zoneHeight = panel === 'none' ? titleY + 66 : panelTop - 4;
 
   return (
@@ -353,10 +384,14 @@ export function PlayerSheet() {
           )}
           {showViz ? (
             <Animated.View entering={FadeIn.duration(420)} exiting={FadeOut.duration(220)} style={[StyleSheet.absoluteFill, { backgroundColor: '#000' }]}>
-              <Visualizer palette={palette} active={showViz} width={W} height={H} ballAt={vizBall} onSource={onVizSource} />
+              <Visualizer palette={palette} active={showViz} width={W} height={H} ballAt={vizBall} onSource={onVizSource} scene={vizScene} card={vizCard} />
               {/* Keeps the header and the controls readable over the picture. */}
-              <LinearGradient colors={['rgba(0,0,0,0.72)', 'rgba(0,0,0,0)']} style={[styles.vizShade, { top: 0, height: panelTop + 24 }]} />
-              <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.82)']} style={[styles.vizShade, { top: scrubY - 90, bottom: 0 }]} />
+              {vizScene === 0 ? (
+                <>
+                  <LinearGradient colors={['rgba(0,0,0,0.72)', 'rgba(0,0,0,0)']} style={[styles.vizShade, { top: 0, height: panelTop + 24 }]} />
+                  <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.82)']} style={[styles.vizShade, { top: scrubY - 90, bottom: 0 }]} />
+                </>
+              ) : null}
             </Animated.View>
           ) : null}
         </Animated.View>
@@ -462,9 +497,13 @@ export function PlayerSheet() {
               ) : panel === 'queue' ? (
                 <QueueView />
               ) : (
-                <View style={{ paddingHorizontal: GUTTER, paddingTop: 2 }} pointerEvents="box-none">
-                  <VizOverlay source={viz.source} phone={viz.phone} />
-                </View>
+                <GestureDetector gesture={vizSwipe}>
+                  <View style={{ flex: 1, paddingHorizontal: GUTTER, paddingTop: 2 }}>
+                    <VizOverlay source={viz.source} phone={viz.phone} />
+                    <View style={{ flex: 1 }} />
+                    <VizScenesBar />
+                  </View>
+                </GestureDetector>
               )}
             </Animated.View>
           ) : null}

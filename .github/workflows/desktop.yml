@@ -1,15 +1,8 @@
 name: Windows app
 
-# Builds Aura for Windows (desktop/, Rust) on every push to main that touches it or the
-# version, and on demand. The .exe goes to the v<label> pre-release next to the APK.
-
+# Builds Aura for Windows (desktop/, Rust) on demand only: Actions → "Windows app" → Run workflow.
+# The .exe goes to the v<label> pre-release next to the APK. Locally: `cd desktop && cargo run --release`.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'desktop/**'
-      - 'mobile/version.json'
-      - '.github/workflows/desktop.yml'
   workflow_dispatch:
 
 permissions:

@@ -1,12 +1,13 @@
 import { Canvas, Fill, Shader, Skia, useClock } from '@shopify/react-native-skia';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { PermissionsAndroid, Platform, StyleSheet, View } from 'react-native';
-import { useDerivedValue, useReducedMotion, useSharedValue } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut, useDerivedValue, useReducedMotion, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { VIZ_BANDS, vizAvailable, vizFrame, vizSystem } from '../../../../modules/aura-audio-route';
 import { logEvent } from '@/lib/diagnostics';
 import type { Palette } from '@/lib/palette';
 import { usePlayer } from '@/player/store';
 import { useSettings } from '@/settings/store';
+import { AsciiViz } from './ascii/AsciiViz';
 import { vizColors } from './colors';
 import { VIZ_SKSL } from './shader';
 
@@ -115,19 +116,61 @@ export interface VisualizerProps {
   /** Where the ball sits, 0–1 of the canvas. */
   ballAt?: [number, number];
   onSource?: (s: VizSource, phone: 'off' | 'on' | 'denied' | 'unsupported') => void;
+  /** Scene: 0 Currents, 1 Element (see VIZ_SCENES). */
+  scene?: number;
+  /** Where the Element "screen" sits (it's white paper, so it stays clear of the header and controls). */
+  card?: { x: number; y: number; w: number; h: number };
 }
 
-/** The braille-dot "currents" visualizer (see shader.ts). */
-export const Visualizer = memo(function Visualizer({ palette, active, width, height, ballAt = [0.6, 0.4], onSource }: VisualizerProps) {
-  const reduceMotion = useReducedMotion();
+/** The visualizer scenes, swiped through in the player. */
+export const VIZ_SCENES = ['Currents', 'Element'] as const;
+
+/** One analyzer feed for whichever scene is showing. */
+export const Visualizer = memo(function Visualizer({ palette, active, width, height, ballAt = [0.6, 0.4], onSource, scene = 0, card }: VisualizerProps) {
   const { feed, source } = useVizFeed(active);
   const phone = usePhoneOutput(active);
+  useEffect(() => onSource?.(source, phone), [source, phone, onSource]);
+  const c = card ?? { x: 0, y: 0, w: width, h: height };
+  return (
+    <View style={{ width, height, backgroundColor: '#000' }} pointerEvents="none">
+      {scene === 1 ? (
+        <Animated.View key="element" entering={FadeIn.duration(320)} exiting={FadeOut.duration(180)} style={[styles.card, { left: c.x, top: c.y, width: c.w, height: c.h }]}>
+          <AsciiViz feed={feed} active={active} width={c.w} height={c.h} />
+        </Animated.View>
+      ) : (
+        <Animated.View key="currents" entering={FadeIn.duration(320)} exiting={FadeOut.duration(180)} style={StyleSheet.absoluteFill}>
+          <Currents palette={palette} feed={feed} active={active} width={width} height={height} ballAt={ballAt} />
+        </Animated.View>
+      )}
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  card: { position: 'absolute', borderRadius: 18, overflow: 'hidden', backgroundColor: '#fff' },
+});
+
+/** The braille-dot "currents" scene (see shader.ts). */
+const Currents = memo(function Currents({
+  palette,
+  feed,
+  active,
+  width,
+  height,
+  ballAt,
+}: {
+  palette: Palette;
+  feed: SharedValue<number[]>;
+  active: boolean;
+  width: number;
+  height: number;
+  ballAt: [number, number];
+}) {
+  const reduceMotion = useReducedMotion();
   const clock = useClock();
   const c = useMemo(() => vizColors(palette), [palette]);
   // ~2.4 dp dot pitch: about 85 braille cells across a phone, like the reference.
   const pitch = Math.max(2.2, Math.min(3, width / 170));
-
-  useEffect(() => onSource?.(source, phone), [source, phone, onSource]);
 
   const uniforms = useDerivedValue(() => {
     const f = feed.value;

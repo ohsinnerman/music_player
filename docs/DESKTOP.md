@@ -9,8 +9,9 @@ refraction, blur and rim light that bend whatever scrolls underneath — with sp
 
 ## Get it
 
-Every push to `main` builds `aura-desktop-<version>-<commit>.exe` with GitHub Actions
-(**Actions → Windows app**) and attaches it to the `v<version>` pre-release next to the APK.
+Run **Actions → Windows app → Run workflow** on GitHub to build `aura-desktop-<version>-<commit>.exe`;
+it's attached to the `v<version>` pre-release next to the APK. (It no longer runs on every push —
+or [build it yourself](#build-it-yourself).)
 It's a single file: download it and run it. Windows SmartScreen may warn the first time because the
 file isn't code-signed — choose *More info → Run anyway*.
 
@@ -44,8 +45,12 @@ Needs Windows 10 or 11 with DirectX 12 or Vulkan (any GPU from the last ten year
 - **Now playing:** big cover over a blurred wash of it, with three tabs —
   - **Lyrics:** synced lines that follow the song; click a line to jump there.
   - **Queue:** what's next; click to jump, right-click to remove.
-  - **Visualizer:** the same braille-dot "currents" scene as the phone app, driven by the music.
-    Switch on **PC output** to visualise anything the PC plays (Spotify, YouTube, Apple Music…) through
+  - **Visualizer:** four scenes to swipe between (drag sideways, the arrows or dots, or ← / →):
+    **Currents** (the phone's braille-dot scene), **Drift**, **Halo** and **Element** — a picture
+    drawn as tone-matched ASCII on white paper that pulses with the bass and ripples on beats, while
+    the white canvas streams into its dark core as `| / \ -` streaks (the ATHS design). **Choose
+    image** (or drop a PNG/JPG on the window) picks the picture: a dark shape on a light
+    background works best; **Stand-in** goes back to the built-in one. Switch on **PC output** to visualise anything the PC plays (Spotify, YouTube, Apple Music…) through
     WASAPI loopback — no recognition, nothing recorded.
 - **Sound & equalizer:** 10-band EQ (drag the points, double-click to reset a band) with presets
   and the live response curve; **headphone correction** from AutoEq (search your headphones); a
@@ -95,10 +100,18 @@ glass tint, the cover-art backdrop, reduce motion, and your music folders. Setti
 
 ## Build it yourself
 
+On Windows 10/11:
+
+1. Install **Rust** from <https://rustup.rs> (choose the default, *stable-x86_64-pc-windows-msvc*).
+2. If rustup asks for them, install **Visual Studio Build Tools** with *Desktop development with C++*
+   (the MSVC linker and Windows SDK).
+3. Get the code and run it:
+
 ```powershell
-# Rust from https://rustup.rs (stable, MSVC)
-cd desktop
-cargo run --release
+git clone https://github.com/ohsinnerman/music_player.git   # or: git pull, if you have it
+cd music_player\desktop
+cargo run --release              # builds and starts Aura (the first build takes a few minutes)
+cargo build --release            # just builds: desktop\target\release\aura.exe
 ```
 
 `cargo test` runs the unit tests (models, palette, decoder helpers, visualizer analyser). On Linux the
@@ -120,6 +133,8 @@ checked headlessly: `cargo run --features shot -- <folder>` renders screenshots 
 | `api.rs` / `model.rs` | the Aura HTTP API (`/v1`) and its JSON types |
 | `audio.rs` | decoder thread + WASAPI output (cpal), streaming over HTTP with seeking |
 | `viz.rs` | spectrum analyser, loopback capture and the dot-scene renderer |
+| `viz2.rs` | the Drift and Halo scenes, the scene list |
+| `ascii.rs` / `assets/ascii/` | Element: ASCII tone matching, beat ripples, the canvas flow (port of `flow.py`); glyph atlas + LUT from `gen.py` |
 | `library.rs` | likes, playlists, history, folder scanning (lofty tags) |
 | `art.rs` / `palette.rs` | cover cache (memory + disk) and colours from covers |
 | `media_keys.rs` | Windows System Media Transport Controls |

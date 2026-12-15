@@ -10,7 +10,7 @@ use rust_glass::prelude::*;
 
 use crate::viz::{Frame, VizColors};
 
-pub const STYLES: [&str; 3] = ["Currents", "Drift", "Halo"];
+pub const STYLES: [&str; 4] = ["Currents", "Drift", "Halo", "Element"];
 
 /* ───────────── Noise ───────────── */
 

@@ -21,6 +21,7 @@ mod settings;
 mod ui;
 mod viz;
 mod viz2;
+mod ascii;
 
 use rust_glass::{Options, WindowIcon};
 
